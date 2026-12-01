@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<meta name="theme-color" content="#2a2a2a">
+<meta name="theme-color" content="#000000">
 <title>ESP-OBD</title>
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="icon" href="icon-192.png">
@@ -11,9 +11,9 @@
 <style>
   :root {
     color-scheme: dark;
-    --page: #2a2a2a; --text: #d8d8d8; --muted: #8c8c8c;
-    --btn: #3a3a3a; --line: #5c5c5c; --rule: #363636;
-    --on: #e6e6e6; --on-text: #000; --amber: #e0a030;
+    --page: #000; --text: #fff; --muted: #b4b4b4;
+    --btn: #3a3a3a; --btn-hi: #4a4a4a; --line: #6a6a6a; --rule: #2e2e2e;
+    --on: #fff; --on-text: #000; --amber: #e0a030;
   }
   * { box-sizing: border-box; }
   html, body { margin: 0; background: var(--page); color: var(--text);
@@ -31,7 +31,8 @@
   .cel { background: var(--amber); color: #000; padding: 0 5px; margin-left: 6px; }
   button, select, input { font: inherit; color: var(--text); background: var(--btn);
     border: 1px solid var(--line); border-radius: 0; }
-  button { padding: 8px 14px; min-height: 40px; cursor: pointer; }
+  button { padding: 8px 14px; min-height: 44px; cursor: pointer; }
+  button:active { background: var(--btn-hi); }
   button:disabled { opacity: 0.45; cursor: default; }
   button[aria-pressed="true"] { background: var(--on); color: var(--on-text); }
   button:focus-visible, input:focus-visible, select:focus-visible { outline: 2px solid var(--on); outline-offset: 2px; }
@@ -45,7 +46,7 @@
     padding-bottom: env(safe-area-inset-bottom, 0px); }
   nav button { flex: 1; border: 0; border-right: 1px solid var(--line); min-height: 54px; padding: 4px 2px; font-size: 13px; }
   nav button:last-child { border-right: 0; }
-  .bar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin: 10px 0; }
+  .bar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; justify-content: flex-end; margin: 10px 0; }
   .bar .grow { flex: 1; color: var(--muted); font-size: 12px; min-width: 40%; }
   section { margin: 18px 2px 8px; }
   h2 { font-size: 15px; margin: 0 0 6px; }
@@ -86,18 +87,29 @@
   .idrow { display: flex; gap: 10px; padding: 3px 0; border-bottom: 1px solid var(--rule); font-size: 13px; white-space: nowrap; }
   .idrow b { width: 72px; font-weight: normal; }
   .idrow .rate { width: 52px; color: var(--muted); text-align: right; }
-  .idrow .bytes span { color: #6a6a6a; }
+  .idrow .bytes span { color: #808080; }
   .idrow .bytes span.c { color: #fff; }
   dl.sys { display: grid; grid-template-columns: auto 1fr; gap: 4px 12px; margin: 6px 0; }
   dl.sys dt { color: var(--muted); }
   dl.sys dd { margin: 0; }
-  a.btn { display: inline-flex; align-items: center; padding: 8px 14px; min-height: 40px; color: var(--text);
+  a.btn { display: inline-flex; align-items: center; padding: 8px 14px; min-height: 44px; color: var(--text);
     background: var(--btn); border: 1px solid var(--line); text-decoration: none; }
   a.btn:focus-visible { outline: 2px solid var(--on); outline-offset: 2px; }
   ol.steps { margin: 6px 0; padding-left: 22px; font-size: 13px; }
   ol.steps li { margin: 4px 0; }
   #btBtn[hidden] { display: none; }
   #shiftSec { margin-top: 10px; }
+  h3.trH { font-size: 12px; font-weight: normal; color: var(--muted); text-transform: uppercase; letter-spacing: 0.06em; margin: 14px 0 2px; }
+  details.trD { border-top: 1px solid var(--rule); padding: 8px 0; }
+  details.trD summary { cursor: pointer; display: flex; flex-wrap: wrap; gap: 2px 10px; align-items: baseline; min-height: 40px; }
+  .trW { font-size: 15px; }
+  .trS { font-size: 13px; color: var(--muted); }
+  .trGears { margin: 4px 0 6px; }
+  .trGr { display: flex; align-items: center; gap: 8px; font-size: 13px; margin: 3px 0; }
+  .trGn { width: 30px; }
+  .trGb { flex: 1; height: 10px; background: #262626; }
+  .trGb span { display: block; height: 100%; background: #fff; }
+  .trGv { width: 104px; text-align: right; color: var(--muted); }
   .shc { display: block; width: 100%; touch-action: pan-y; background: var(--page); border: 0; }
   .shKey { display: flex; gap: 14px; font-size: 12px; color: var(--text); margin: 6px 0 2px 44px; flex-wrap: wrap; }
   .shKey span { display: inline-flex; align-items: center; gap: 6px; }
@@ -107,14 +119,14 @@
   dl.sums dd { margin: 0; font-size: 18px; }
   table.shT { width: 100%; border-collapse: collapse; font-size: 12px; margin-top: 6px; }
   table.shT th, table.shT td { text-align: right; padding: 2px 4px; border-bottom: 1px solid var(--rule); }
-  table.shT tr.cin td { background: #333; }
+  table.shT tr.cin td { background: #262626; }
 </style>
 </head>
 <body>
 <header>
   <div id="stat"><span class="lamp"></span>Not connected</div>
   <button type="button" id="btBtn">Connect</button>
-  <button type="button" id="logBtn" aria-pressed="false">Log</button>
+  <button type="button" id="logBtn" aria-pressed="false">Rec</button>
   <button type="button" id="nightBtn" aria-pressed="false">Night</button>
 </header>
 
@@ -143,8 +155,8 @@
         <div class="shKey" aria-hidden="true">
           <span><svg width="26" height="8"><line x1="0" y1="4" x2="26" y2="4" stroke="#e76624" stroke-width="2"/></svg>Throttle</span>
           <span><svg width="26" height="8"><line x1="0" y1="4" x2="26" y2="4" stroke="#338ced" stroke-width="2" stroke-dasharray="6 4"/></svg>Pedal</span>
-          <span><svg width="14" height="10"><rect width="14" height="10" fill="#363636" stroke="#5c5c5c"/></svg>Clutch in</span>
-          <span><svg width="18" height="6"><rect width="18" height="5" fill="#d8d8d8"/></svg>Brake on</span>
+          <span><svg width="14" height="10"><rect width="14" height="10" fill="#262626" stroke="#6a6a6a"/></svg>Clutch in</span>
+          <span><svg width="18" height="6"><rect width="18" height="5" fill="#fff"/></svg>Brake on</span>
         </div>
         <canvas id="shPct" class="shc" aria-label="Pedal and throttle percent through the last shift"></canvas>
         <p class="hint" id="shRead">Touch the chart to read values.</p>
@@ -177,17 +189,17 @@
   <div class="tab" id="tab-log">
     <div id="logList">
       <section>
-        <h2>Drive log</h2>
+        <h2>Recording</h2>
         <div class="bar"><span class="grow" id="recInfo">Not recording</span>
           <button type="button" id="markBtn" disabled>Mark</button>
-          <button type="button" id="logStart">Start log</button></div>
-        <label class="row"><span>Rows per second</span>
+          <button type="button" id="logStart">Record</button></div>
+        <label class="row"><span>Decoded rows per second</span>
           <select data-k="logHz"><option value="5">5</option><option value="10">10</option><option value="20">20</option></select></label>
-        <p class="hint">Mark drops a numbered flag into the log, so you can find "that shift" or "that noise" later. Logs only record when you start one here or with the Log button up top.</p>
+        <p class="hint">Record saves everything to one .rec file on the card: the decoded values and every raw CAN frame, on one clock. It's for analysis sessions; day-to-day stats are on the Trips tab. Mark drops a numbered flag so you can find "that shift" or "that noise" later. A recording runs until you tap Stop, or until the box goes to sleep. About 1.6 MB a minute.</p>
       </section>
       <section>
         <h2>Saved files &amp; firmware</h2>
-        <p class="hint">Downloading and deleting logs, and updating the firmware, happen over the box's own WiFi. It's far faster than Bluetooth for files. Do it parked.</p>
+        <p class="hint">Downloading, splitting and deleting recordings, and updating the firmware, happen over the box's own WiFi. It's far faster than Bluetooth for files. Do it parked.</p>
         <ol class="steps">
           <li>Join the WiFi network <b id="wSsid">ESP-OBD</b> with the hotspot password. If the phone says it has no internet, choose to stay connected.</li>
           <li>Tap Open. The files page opens in Chrome.</li>
@@ -198,17 +210,28 @@
       </section>
       <section>
         <h2>CAN bus</h2>
-        <div class="bar"><span class="grow" id="busInfo">Listening</span>
-          <button type="button" id="capBtn">Start capture</button></div>
+        <div class="bar"><span class="grow" id="busInfo">Listening</span></div>
         <div class="bar"><span class="grow" id="busHealth"></span></div>
         <label class="row"><span>Transmit on the bus</span><input type="checkbox" id="canTx"></label>
         <p class="hint">Off is listen-only: the box never answers or sends, so it can't affect the car at all. It still shows anything another tool asks the PCM for, like the UltraGauge on a splitter. Needed on for ignition advance, volts, fuel trims, codes and the module scan. RPM, speed, throttle, load and temperatures come from the car's broadcasts either way. It switches itself off if it sees bus errors.</p>
         <div class="bar"><span class="grow" id="stInfo">Wiring self-test: bench only, unplugged from the car</span>
           <button type="button" id="selfTest">Run self-test</button></div>
-        <p class="hint">Bright bytes changed in the last second. Rev it, brake, or flip a switch and watch which ones move. Captures save to the card as candump logs, which SavvyCAN opens.</p>
+        <p class="hint">Bright bytes changed in the last second. Rev it, brake, or flip a switch and watch which ones move. Every recording also saves all raw frames.</p>
         <div id="ids"></div>
       </section>
     </div>
+  </div>
+
+  <div class="tab" id="tab-trips">
+    <section>
+      <h2>This drive</h2>
+      <div id="trCur"><p class="hint">Connect to see the current drive.</p></div>
+    </section>
+    <section>
+      <h2>Recent drives</h2>
+      <div id="trList"></div>
+      <p class="hint">A drive runs from engine start until the engine has been off for 2 minutes (or the box sleeps). The last 10 are kept on the box, and every drive is added to drives.csv on the card.</p>
+    </section>
   </div>
 
   <div class="tab" id="tab-setup">
@@ -282,6 +305,7 @@
 <nav>
   <button type="button" data-tab="gauges" aria-pressed="true">Gauges</button>
   <button type="button" data-tab="g" aria-pressed="false">G-meter</button>
+  <button type="button" data-tab="trips" aria-pressed="false">Trips</button>
   <button type="button" data-tab="codes" aria-pressed="false">Codes<span class="badge" id="celBadge" hidden></span></button>
   <button type="button" data-tab="log" aria-pressed="false">Log</button>
   <button type="button" data-tab="setup" aria-pressed="false">Setup</button>
@@ -579,12 +603,12 @@ function statusLine() {
 // characteristic. Every notification is [kind][flags][payload], flags 0x40 first piece,
 // 0x80 last piece, low 6 bits a running piece number. Kinds: 1 live data, 2 strip pixels,
 // 3 reply "<id> <code> <body>", 4 box info JSON.
-const PAGE_VER = '2026-11-30 v13';
+const PAGE_VER = '2026-11-30 v15';
 const BLE_NAME = 'ESP-OBD';
 const BLE_SVC = '251bd19c-5681-4e39-a7d2-a72479e263ed';
 const BLE_TX  = '9e4e5595-8349-4640-8bad-6d1fff01095c';   // box -> phone
 const BLE_RX  = '27ea4118-58eb-4fab-bd3b-70998e5e898f';   // phone -> box
-const BLE_API = new Set(['/cfg', '/save', '/zero', '/t0', '/log', '/mark', '/dtc', '/mods', '/canids', '/cap', '/selftest', '/time', '/shift']);
+const BLE_API = new Set(['/cfg', '/save', '/zero', '/t0', '/log', '/mark', '/dtc', '/mods', '/canids', '/cap', '/selftest', '/time', '/shift', '/drives']);
 
 // state: idle | connecting | pairing | on
 const BT = { dev: null, tx: null, rx: null, state: 'idle', id: 0, wait: new Map(), bufs: {},
@@ -785,6 +809,7 @@ function btOnline() {
   if ($('#tab-codes').classList.contains('on')) { dtcGo(''); modsGo(''); }
   if ($('#tab-log').classList.contains('on')) idPoll();
   shiftLoad();
+  if ($('#tab-trips').classList.contains('on')) tripsLoad();
 }
 
 async function btPick() {
@@ -843,6 +868,8 @@ document.querySelectorAll('nav button').forEach(b => b.addEventListener('click',
   clearInterval(idTimer); idTimer = null;
   if (t === 'log') { idPoll(); idTimer = setInterval(idPoll, 1000); wifiInfo(); }
   if (t === 'g') shiftDraw();
+  clearInterval(trTimer);
+  if (t === 'trips') { tripsLoad(); trTimer = setInterval(tripsLoad, 5000); }
   if (t === 'setup') fillSys();
   if (t === 'codes') { dtcGo(''); modsGo(''); }
   window.scrollTo(0, 0);
@@ -1054,16 +1081,15 @@ $('#mods').addEventListener('click', e => {
   if (c && confirm(`Clear codes in ${c.dataset.name}? Fix the fault first, or it'll come right back.`)) modsGo('?clear=' + c.dataset.mclr);
 });
 
-/* ================= CAN bus view + capture ================= */
-let capOn = false, idBusy = false;
+/* ================= CAN bus view ================= */
+let idBusy = false;
 async function idPoll() {
   if (idBusy || BT.state !== 'on') return;
   idBusy = true;
   try {
     const j = await (await fetch('/canids')).json();
-    capOn = !!j.cap;
     $('#busInfo').textContent = `${j.fps} frames/s, ${j.ids.length} IDs` + (j.drop ? `, ${j.drop} dropped` : '') +
-      (j.cap ? `. Capturing ${j.cap}: ${j.capN} frames, ${dur(j.capS)}` : '');
+      (j.recf ? `. Recording: ${j.recN.toLocaleString('en-US')} frames, ${dur(j.recS)}` : '');
     const st = ['stopped', 'running', 'bus-off', 'recovering'][j.cst] || '?';
     $('#busHealth').innerHTML = `${j.lo ? 'Listen-only' : 'Transmitting'}, ${st}. ` +
       (j.berr ? `<span class="cel">${j.berr} bus errors/s</span>` : '0 bus errors/s') +
@@ -1071,8 +1097,6 @@ async function idPoll() {
       (D.ot ? '<br>Other scan tool detected, polling paused' : '') +
       `<br>RPM and speed: ${D.bcr ? 'broadcast 0x201 (100/s)' : 'OBD polling (no broadcast)'}` +
       (j.lo ? '' : `<br>Sent frames: lost arbitration ${j.arb}, re-sent ${j.rt}, gave up ${j.gu}, failed (no ACK / error) ${j.fe}`);
-    $('#capBtn').textContent = capOn ? 'Stop capture' : 'Start capture';
-    $('#capBtn').setAttribute('aria-pressed', String(capOn));
     $('#ids').innerHTML = j.ids.sort((a, b) => a.i - b.i).map(s => {
       const id = s.i.toString(16).toUpperCase().padStart(s.i > 0x7FF ? 8 : 3, '0');
       let bytes = '';
@@ -1082,23 +1106,13 @@ async function idPoll() {
   } catch (e) {}
   idBusy = false;
 }
-$('#capBtn').addEventListener('click', async () => {
-  try {
-    const r = await fetch('/cap?on=' + (capOn ? 0 : 1));
-    if (!r.ok) return toast(await r.text());
-    const j = await r.json();
-    toast(j.cap ? 'Capturing to ' + j.cap : 'Capture saved');
-    idPoll();
-  } catch (e) { toast('No connection'); }
-});
-
 /* ================= start / stop / mark ================= */
 function updateLogUi() {
   const live = Date.now() - lastMsg < 1500, rec = live && !!D.log;
   const b = $('#logBtn');
   b.setAttribute('aria-pressed', String(rec));
-  b.textContent = rec ? 'Rec ' + dur(D.lsec || 0) : 'Log';
-  $('#logStart').textContent = rec ? 'Stop log' : 'Start log';
+  b.textContent = rec ? 'Stop ' + dur(D.lsec || 0) : 'Rec';
+  $('#logStart').textContent = rec ? 'Stop' : 'Record';
   $('#markBtn').disabled = !rec;
   $('#recInfo').textContent = !live ? 'No connection' : rec ? `Recording ${D.log}, ${dur(D.lsec || 0)}` : (D.sd ? 'Not recording' : 'No SD card');
 }
@@ -1109,7 +1123,7 @@ async function toggleLog() {
     if (!r.ok) return toast(await r.text());
     const j = await r.json();
     D.log = j.log; boxLog = j.log;
-    toast(on ? 'Logging to ' + j.log : 'Log saved');
+    toast(on ? 'Recording to ' + j.log : 'Recording saved');
   } catch (e) { toast('No connection'); }
 }
 $('#logBtn').addEventListener('click', toggleLog);
@@ -1123,7 +1137,7 @@ $('#markBtn').addEventListener('click', async () => {
 // Two stacked charts on one time axis (never two y-scales on one chart): rpm on top, pedal and
 // throttle % below. Lines differ by style (throttle solid, pedal dashed) and are labelled at the
 // line ends, so nothing depends on telling colors apart.
-const SHC = { rpm: '#d8d8d8', thr: '#e76624', ped: '#338ced', grid: '#3a3a3a', band: '#363636', muted: '#8c8c8c', text: '#d8d8d8' };
+const SHC = { rpm: '#fff', thr: '#e76624', ped: '#338ced', grid: '#333', band: '#262626', muted: '#b4b4b4', text: '#fff' };
 let SH = null, shSeen = -1, shBusy = false, shHover = null;
 
 async function shiftLoad() {
@@ -1288,6 +1302,59 @@ for (const id of ['#shRpm', '#shPct']) {
   $(id).addEventListener('pointerleave', () => { shHover = null; $('#shRead').textContent = 'Touch the chart to read values.'; shiftDraw(); });
 }
 window.addEventListener('resize', shiftDraw);
+
+/* ================= trips (drive summaries) ================= */
+let trTimer = null, trBusy = false;
+const trDur = s => { s = Math.round(s); const h = Math.floor(s / 3600), m = Math.floor(s % 3600 / 60);
+  return h ? `${h} h ${m} min` : m ? `${m} min` : `${s} s`; };
+const trG = v => (v / 1000).toFixed(2) + ' g';
+const trT = v => v === -32768 ? '—' : v + '°F';
+const trWhen = t => t ? new Date(t * 1000).toLocaleString('en-US', { weekday: 'short', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }) : 'Time unknown';
+
+function trBlock(title, rows) {
+  return `<h3 class="trH">${title}</h3><dl class="sums">` +
+    rows.map(r => `<div><dt>${r[0]}</dt><dd>${r[1]}</dd></div>`).join('') + '</dl>';
+}
+
+function trGears(gs) {                     // time in each gear: one bar per gear, labelled
+  const tot = gs.reduce((a, b) => a + b, 0);
+  if (!tot) return '<p class="hint">No time in gear yet.</p>';
+  const names = ['1st', '2nd', '3rd', '4th', '5th'];
+  return '<div class="trGears">' + gs.map((s, i) =>
+    `<div class="trGr"><span class="trGn">${names[i]}</span><span class="trGb"><span style="width:${(s / tot * 100).toFixed(1)}%"></span></span>` +
+    `<span class="trGv">${Math.round(s / tot * 100)}% · ${trDur(s)}</span></div>`).join('') + '</div>';
+}
+
+function trHtml(d) {
+  const avg = d.m ? d.mi / (d.m / 3600) : 0;
+  return trBlock('Trip', [['Distance', d.mi.toFixed(1) + ' mi'], ['Drive time', trDur(d.d)], ['Moving', trDur(d.m)],
+      ['Idle', trDur(d.i)], ['Avg speed', avg.toFixed(0) + ' mph'], ['Top speed', d.top.toFixed(0) + ' mph']]) +
+    trBlock('Engine', [['Max RPM', d.rpm.toLocaleString('en-US')], ['Shifts', d.sh],
+      ['Coolant max / avg', trT(d.em) + ' / ' + trT(d.ea)], ['Intake max / avg', trT(d.im) + ' / ' + trT(d.ia)]]) +
+    '<h3 class="trH">Time in gear</h3>' + trGears(d.gs) +
+    trBlock('Driving', [['Peak accel', trG(d.gf)], ['Peak braking', trG(-d.gb)], ['Peak cornering', trG(d.gl)],
+      ['Hard stops', d.hs], ['Max pedal', d.pm + '%'], ['Full throttle', trDur(d.wot)]]) +
+    trBlock('Shifts', d.ca ? [['Avg clutch-in', (d.ca / 1000).toFixed(2) + ' s'], ['Quickest', (d.cb / 1000).toFixed(2) + ' s'],
+      ['Slowest', (d.cw / 1000).toFixed(2) + ' s'], ['Avg RPM fall', d.dr ? d.dr.toLocaleString('en-US') + ' rpm/s' : '—'],
+      ['Heel-toe', d.ht]] : [['Shifts', 'none recorded']]);
+}
+
+async function tripsLoad() {
+  if (trBusy || BT.state !== 'on') return;
+  trBusy = true;
+  try {
+    const j = await (await fetch('/drives')).json();
+    $('#trCur').innerHTML = j.cur
+      ? `<p class="hint">Started ${trWhen(j.cur.t)}. Updates every few seconds.</p>` + trHtml(j.cur)
+      : '<p class="hint">No drive right now. One starts when the engine runs.</p>';
+    const open = new Set([...document.querySelectorAll('#trList details[open]')].map(e => e.dataset.t));
+    $('#trList').innerHTML = j.list.length ? j.list.map(d =>
+      `<details class="trD" data-t="${d.t}-${d.d}"${open.has(`${d.t}-${d.d}`) ? ' open' : ''}><summary>` +
+      `<span class="trW">${trWhen(d.t)}</span><span class="trS">${d.mi.toFixed(1)} mi · ${trDur(d.d)} · top ${d.top.toFixed(0)} mph</span></summary>` +
+      trHtml(d) + '</details>').join('') : '<p class="hint">No finished drives yet.</p>';
+  } catch (e) {}
+  trBusy = false;
+}
 
 /* ================= screen awake ================= */
 async function keepAwake() {

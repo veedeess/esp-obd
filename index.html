@@ -98,6 +98,7 @@
   ol.steps { margin: 6px 0; padding-left: 22px; font-size: 13px; }
   ol.steps li { margin: 4px 0; }
   #btBtn[hidden] { display: none; }
+  #btBtn:not([hidden]) ~ #stripBtn { display: none; }   /* only room for it once connected */
   #shiftSec { margin-top: 10px; }
   h3.trH { font-size: 12px; font-weight: normal; color: var(--muted); text-transform: uppercase; letter-spacing: 0.06em; margin: 14px 0 2px; }
   details.trD { border-top: 1px solid var(--rule); padding: 8px 0; }
@@ -128,6 +129,7 @@
   <button type="button" id="btBtn">Connect</button>
   <button type="button" id="logBtn" aria-pressed="false">Rec</button>
   <button type="button" id="nightBtn" aria-pressed="false">Night</button>
+  <button type="button" id="stripBtn" aria-pressed="false">Strip</button>
 </header>
 
 <main>
@@ -542,6 +544,12 @@ function drawStrip() {
   const dpr = window.devicePixelRatio || 1;
   if (sc.width !== Math.round(cssW * dpr)) { sc.width = Math.round(cssW * dpr); sc.height = Math.round(14 * dpr); sc.style.height = '14px'; }
   sg.fillStyle = '#000'; sg.fillRect(0, 0, sc.width, sc.height);
+  if (C.stripOff) {                                 // say so instead of showing a row of dark cells
+    sg.fillStyle = '#b4b4b4'; sg.font = `${Math.round(11 * dpr)}px ui-monospace, Menlo, Consolas, monospace`;
+    sg.textAlign = 'center'; sg.textBaseline = 'middle';
+    sg.fillText('STRIP OFF', sc.width / 2, sc.height / 2 + dpr);
+    return;
+  }
   const hex = D.px || '', n = hex.length / 6; if (!n) return;
   const px = [];
   let max = 1;
@@ -605,7 +613,7 @@ function statusLine() {
 // characteristic. Every notification is [kind][flags][payload], flags 0x40 first piece,
 // 0x80 last piece, low 6 bits a running piece number. Kinds: 1 live data, 2 strip pixels,
 // 3 reply "<id> <code> <body>", 4 box info JSON.
-const PAGE_VER = '2026-11-30 v16';
+const PAGE_VER = '2026-12-01 v17';
 const BLE_NAME = 'ESP-OBD';
 const BLE_SVC = '251bd19c-5681-4e39-a7d2-a72479e263ed';
 const BLE_TX  = '9e4e5595-8349-4640-8bad-6d1fff01095c';   // box -> phone
@@ -900,6 +908,7 @@ function fillCfg() {
   });
   (C.k || []).forEach((v, i) => { const el = $('#k' + (i + 1)); if (el) el.value = v; });
   $('#nightBtn').setAttribute('aria-pressed', String(!!C.night));
+  stripBtnShow();
   $('#canTx').checked = !!C.canTx;
   document.querySelectorAll('[data-k=tachCol], [data-k=gearCol]').forEach(e => { e.disabled = C.colors != 1; });
 }
@@ -921,6 +930,18 @@ document.querySelectorAll('[data-k]').forEach(el => el.addEventListener('change'
 }));
 
 $('#nightBtn').addEventListener('click', () => post({ night: C.night ? 0 : 1 }, C.night ? 'Day brightness' : 'Night brightness'));
+
+// Strip on/off. Pressed (white) with the words "Strip off" = the strip is dark; it stays off,
+// across restarts, until tapped again. Boxes before v22 don't know the setting: button disabled.
+function stripBtnShow() {
+  const b = $('#stripBtn'), off = !!C.stripOff;
+  b.textContent = off ? 'Strip off' : 'Strip';
+  b.setAttribute('aria-pressed', String(off));
+  b.disabled = C.stripOff == null;
+  b.title = C.stripOff == null ? 'Needs box firmware v22' : off ? 'Strip is off. Tap to turn it on' : 'Tap to turn the strip off';
+}
+stripBtnShow();
+$('#stripBtn').addEventListener('click', () => post({ stripOff: C.stripOff ? 0 : 1 }, C.stripOff ? 'Strip on' : 'Strip off'));
 
 const ORD = ['1st', '2nd', '3rd', '4th', '5th'];
 $('#gearRows').innerHTML = ORD.map((o, i) => `

@@ -144,6 +144,7 @@
           <span><svg width="26" height="8"><line x1="0" y1="4" x2="26" y2="4" stroke="#e76624" stroke-width="2"/></svg>Throttle</span>
           <span><svg width="26" height="8"><line x1="0" y1="4" x2="26" y2="4" stroke="#338ced" stroke-width="2" stroke-dasharray="6 4"/></svg>Pedal</span>
           <span><svg width="14" height="10"><rect width="14" height="10" fill="#363636" stroke="#5c5c5c"/></svg>Clutch in</span>
+          <span><svg width="18" height="6"><rect width="18" height="5" fill="#d8d8d8"/></svg>Brake on</span>
         </div>
         <canvas id="shPct" class="shc" aria-label="Pedal and throttle percent through the last shift"></canvas>
         <p class="hint" id="shRead">Touch the chart to read values.</p>
@@ -259,10 +260,11 @@
 
     <details class="sec" data-sec="imu">
       <summary>Motion sensor</summary>
+      <p class="hint">The G-meter uses the car's own acceleration sensor. The box's sensor only takes over if the car's signal drops out, and it levels itself every time the car sits still for 2 s with the engine running. The two settings below apply to the box's sensor only.</p>
       <label class="row"><span>Axis pointing forward</span>
         <select data-k="fwd"><option value="0">+X</option><option value="1">−X</option><option value="2">+Y</option><option value="3">−Y</option></select></label>
       <label class="row"><span>Mounted upside down</span><input type="checkbox" data-k="flipZ"></label>
-      <div class="bar"><span class="grow">Park on level ground, then zero. Engine running is fine. This also zeroes the car's own acceleration signal (logged as acc_car_g).</span>
+      <div class="bar"><span class="grow">Park on level ground, then zero. Engine running is fine. Zeroes the car's acceleration signal and levels the box's sensor.</span>
         <button type="button" id="zeroBtn">Zero sensor</button></div>
     </details>
 
@@ -413,6 +415,12 @@ function renderPanel(p, vals, advance) {
     drawText(p, b.label, b.x + 5, b.y + 5, LABEL_SCALE, ntx ? '#5c5c5c' : WHITE);
     if (ntx) drawText(p, 'NEEDS TX', b.x + b.w - PAD_R - textWidth('NEEDS TX', 2), b.y + b.h - b.padB - 14, 2, '#8c8c8c');
     else if (b.tmpl) drawValue(p, b, vals[b.key], advance);
+  }
+  // brake light: a solid tag with the word, top right of the MPH box
+  if (p === gauges && D.brake && Date.now() - lastMsg < 1500) {
+    const tw = textWidth('BRAKE', 2), bx = 320 - 6 - tw - 8;
+    fr(p, bx, 4, tw + 8, 20, '#d42a2a');
+    drawText(p, 'BRAKE', bx + 4, 7, 2, WHITE);
   }
   fr(p, p.W - 1, 0, 1, p.H, WHITE);
   fr(p, 0, p.H - 1, p.W, 1, WHITE);
@@ -571,7 +579,7 @@ function statusLine() {
 // characteristic. Every notification is [kind][flags][payload], flags 0x40 first piece,
 // 0x80 last piece, low 6 bits a running piece number. Kinds: 1 live data, 2 strip pixels,
 // 3 reply "<id> <code> <body>", 4 box info JSON.
-const PAGE_VER = '2026-11-30 v12';
+const PAGE_VER = '2026-11-30 v13';
 const BLE_NAME = 'ESP-OBD';
 const BLE_SVC = '251bd19c-5681-4e39-a7d2-a72479e263ed';
 const BLE_TX  = '9e4e5595-8349-4640-8bad-6d1fff01095c';   // box -> phone
@@ -673,6 +681,8 @@ function decodeLive(m) {
   j.demo = bit(8); j.night = bit(9); j.ts = bit(10); j.dg = bit(11);
   j.log = bit(12) ? (boxLog || 'log') : '';
   j.clutch = bit(13);
+  j.gcar = bit(15);
+  j.brake = bit(14);
   j.shiftN = m.length >= 59 ? dv.getUint8(58) : null;
   return j;
 }
@@ -958,7 +968,9 @@ function fillSys() {
     ['Auto-connect', btAutoOk() ? 'on' : 'needs Chrome flag (see below)'],
     ['Box WiFi', on ? `${D.ssid || '—'}, ${D.ip || '—'}, ${D.cli ?? 0} joined` : '—'],
     ['Name', D.host || '—'], ['Bus', on ? (D.fps ?? 0) + ' frames/s' : '—'],
-    ['Motion', on ? (D.imu ? 'ok' : 'not found') : '—'], ['SD card', on ? (D.sd ? 'ok' : 'none') : '—'],
+    ['G-meter source', on ? (D.gcar ? "car's sensor" : D.imu ? "box's sensor (car signal missing)" : 'none') : '—'],
+    ['Box motion sensor', on ? (D.imu ? 'ok' : 'not found') : '—'],
+    ['Brake switch', on ? (D.brake == null ? 'no signal' : 'ok') : '—'], ['SD card', on ? (D.sd ? 'ok' : 'none') : '—'],
     ['Clock', on ? (D.ts ? 'set from this phone' : 'not set yet') : '—'],
     ['Screen awake', 'wakeLock' in navigator ? 'on' : 'not supported'],
     ['Firmware', D.fw || '—'], ['Page', PAGE_VER]
@@ -1134,8 +1146,9 @@ function shiftShow() {
   $('#shInfo').textContent = SH.clock;
   $('#shSum').innerHTML =
     `<div><dt>Clutch in</dt><dd>${SH.dur.toFixed(2)} s</dd></div>` +
-    `<div><dt>RPM fall</dt><dd>${fmt0(SH.drop)} rpm/s</dd></div>` +
-    `<div><dt>Throttle, pedal at 0</dt><dd>${peak}</dd></div>`;
+    `<div><dt>RPM ${SH.drop < 0 ? 'rise' : 'fall'}</dt><dd>${fmt0(Math.abs(SH.drop))} rpm/s</dd></div>` +
+    `<div><dt>Throttle, pedal at 0</dt><dd>${peak}</dd></div>` +
+    (SH.ht ? `<div><dt>Type</dt><dd>Heel-toe downshift</dd></div>` : SH.brake ? `<div><dt>Type</dt><dd>Braking</dd></div>` : '');
   $('#shCharts').hidden = false;
   shiftTable();
   shiftDraw();
@@ -1148,9 +1161,9 @@ function shiftTable() {
     const c = SH.t[i] >= SH.in && SH.t[i] <= SH.out;
     const f = (v, d) => v == null ? '—' : v.toFixed(d);
     rows += `<tr${c ? ' class="cin"' : ''}><td>${(SH.t[i] / 1000).toFixed(2)}</td><td>${SH.rpm[i] == null ? '—' : fmt0(SH.rpm[i])}</td>` +
-            `<td>${f(SH.ped[i], 0)}</td><td>${f(SH.tps[i], 1)}</td><td>${f(SH.mph[i], 1)}</td></tr>`;
+            `<td>${f(SH.ped[i], 0)}</td><td>${f(SH.tps[i], 1)}</td><td>${f(SH.mph[i], 1)}</td><td>${SH.brk ? (SH.brk[i] == null ? '—' : SH.brk[i] ? 'on' : '') : ''}</td></tr>`;
   }
-  $('#shTable').innerHTML = '<thead><tr><th>s</th><th>rpm</th><th>pedal %</th><th>throttle %</th><th>mph</th></tr></thead><tbody>' + rows + '</tbody>';
+  $('#shTable').innerHTML = '<thead><tr><th>s</th><th>rpm</th><th>pedal %</th><th>throttle %</th><th>mph</th><th>brake</th></tr></thead><tbody>' + rows + '</tbody>';
 }
 
 function shCanvas(cv, h) {
@@ -1230,6 +1243,18 @@ function shiftDraw() {
   const nudge = Math.abs(dT - dP) < gap ? (gap - Math.abs(dT - dP)) / 2 : 0, up = dT <= dP ? -1 : 1;
   shLine(b, yp, SH.tps, SHC.thr, [], 'Throttle', up * nudge);
   shLine(b, yp, SH.ped, SHC.ped, [6, 4], 'Pedal', -up * nudge);
+  // brake: a labelled strip along the top of the % chart wherever the brake was on
+  if (SH.brk && SH.brk.some(v => v === 1)) {
+    b.g.fillStyle = SHC.text;
+    for (let i = 0; i < SH.t.length; i++) {
+      if (SH.brk[i] !== 1) continue;
+      const x0 = shX(SH.t[i], b.w), x1 = i + 1 < SH.t.length ? shX(SH.t[i + 1], b.w) : x0 + 2;
+      b.g.fillRect(x0, 4, Math.max(1, x1 - x0 + 0.5), 5);
+    }
+    const i0 = SH.brk.indexOf(1);
+    b.g.textAlign = 'left'; b.g.textBaseline = 'top'; b.g.fillStyle = SHC.muted;
+    b.g.fillText('BRAKE', Math.min(shX(SH.t[i0], b.w), b.w - SH_PAD.r - 40), 10);
+  }
   if (shHover != null) shCross(a, b, yr, yp);
 }
 

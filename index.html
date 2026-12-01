@@ -199,14 +199,16 @@
       </section>
       <section>
         <h2>Saved files &amp; firmware</h2>
-        <p class="hint">Downloading, splitting and deleting recordings, and updating the firmware, happen over the box's own WiFi. It's far faster than Bluetooth for files. Do it parked.</p>
+        <p class="hint">Downloading, splitting and deleting recordings, and updating the firmware, happen over the box's own WiFi. The box runs Bluetooth or WiFi, not both, so it restarts into WiFi for this. Do it parked: it ends the current drive and any recording.</p>
+        <div class="bar"><span class="grow" id="wifiInfo"></span>
+          <button type="button" id="filesBtn">Switch box to WiFi</button></div>
         <ol class="steps">
+          <li>Tap Switch box to WiFi. Bluetooth drops while the box restarts.</li>
           <li>Join the WiFi network <b id="wSsid">ESP-OBD</b> with the hotspot password. If the phone says it has no internet, choose to stay connected.</li>
           <li>Tap Open. The files page opens in Chrome.</li>
-          <li>When you're done, forget or turn off that WiFi so the phone gets its internet back.</li>
+          <li>When you're done, tap Back to Bluetooth on that page, or just leave the WiFi. The box also goes back after 10 minutes without use. This page reconnects by itself.</li>
         </ol>
-        <div class="bar"><span class="grow" id="wifiInfo"></span>
-          <a class="btn" href="http://192.168.4.1/" target="_blank" rel="noopener">Open 192.168.4.1</a></div>
+        <div class="bar"><a class="btn" href="http://192.168.4.1/" target="_blank" rel="noopener">Open 192.168.4.1</a></div>
       </section>
       <section>
         <h2>CAN bus</h2>
@@ -603,12 +605,12 @@ function statusLine() {
 // characteristic. Every notification is [kind][flags][payload], flags 0x40 first piece,
 // 0x80 last piece, low 6 bits a running piece number. Kinds: 1 live data, 2 strip pixels,
 // 3 reply "<id> <code> <body>", 4 box info JSON.
-const PAGE_VER = '2026-11-30 v15';
+const PAGE_VER = '2026-11-30 v16';
 const BLE_NAME = 'ESP-OBD';
 const BLE_SVC = '251bd19c-5681-4e39-a7d2-a72479e263ed';
 const BLE_TX  = '9e4e5595-8349-4640-8bad-6d1fff01095c';   // box -> phone
 const BLE_RX  = '27ea4118-58eb-4fab-bd3b-70998e5e898f';   // phone -> box
-const BLE_API = new Set(['/cfg', '/save', '/zero', '/t0', '/log', '/mark', '/dtc', '/mods', '/canids', '/cap', '/selftest', '/time', '/shift', '/drives']);
+const BLE_API = new Set(['/cfg', '/save', '/zero', '/t0', '/log', '/mark', '/dtc', '/mods', '/canids', '/cap', '/selftest', '/time', '/shift', '/drives', '/files']);
 
 // state: idle | connecting | pairing | on
 const BT = { dev: null, tx: null, rx: null, state: 'idle', id: 0, wait: new Map(), bufs: {},
@@ -787,6 +789,7 @@ function btLost() {
   BT.state = 'idle';
   btFailAll();
   btRetry();
+  if ($('#tab-log').classList.contains('on')) wifiInfo();
 }
 
 function btRetry() {
@@ -804,6 +807,8 @@ async function btWatch(dev) {
 }
 
 function btOnline() {
+  filesAt = 0;
+  if ($('#tab-log').classList.contains('on')) wifiInfo();
   fetch('/time?t=' + Math.floor(Date.now() / 1000) + '&tz=' + new Date().getTimezoneOffset()).catch(() => {});
   fetch('/cfg').then(r => r.json()).then(j => { C = j; fillCfg(); }).catch(() => {});
   if ($('#tab-codes').classList.contains('on')) { dtcGo(''); modsGo(''); }
@@ -993,7 +998,7 @@ function fillSys() {
   const rows = [
     ['Bluetooth', on ? `connected${D.mtu ? ', packet ' + D.mtu : ''}` : 'not connected'],
     ['Auto-connect', btAutoOk() ? 'on' : 'needs Chrome flag (see below)'],
-    ['Box WiFi', on ? `${D.ssid || '—'}, ${D.ip || '—'}, ${D.cli ?? 0} joined` : '—'],
+    ['Box WiFi', on ? (D.files ? `off until Switch box to WiFi (Log tab): ${D.ssid || 'ESP-OBD'}, ${D.ip || '192.168.4.1'}` : `${D.ssid || '—'}, ${D.ip || '—'}, ${D.cli ?? 0} joined`) : '—'],
     ['Name', D.host || '—'], ['Bus', on ? (D.fps ?? 0) + ' frames/s' : '—'],
     ['G-meter source', on ? (D.gcar ? "car's sensor" : D.imu ? "box's sensor (car signal missing)" : 'none') : '—'],
     ['Box motion sensor', on ? (D.imu ? 'ok' : 'not found') : '—'],
@@ -1006,10 +1011,24 @@ function fillSys() {
     (btAutoOk() ? '' : '<dt></dt><dd class="muted">For auto-connect, open chrome://flags, turn on "Web Bluetooth new permissions backend", restart Chrome.</dd>');
 }
 
+let filesAt = 0;                          // when the box was sent to WiFi Files mode
 function wifiInfo() {
   $('#wSsid').textContent = D.ssid || 'ESP-OBD';
-  $('#wifiInfo').textContent = BT.state === 'on' ? `Box WiFi ${D.ssid || 'ESP-OBD'}: ${D.cli ?? 0} device${D.cli === 1 ? '' : 's'} joined` : '';
+  const on = BT.state === 'on' && Date.now() - lastMsg < 1500;
+  $('#wifiInfo').textContent = filesAt ? `Box is on WiFi. Join ${D.ssid || 'ESP-OBD'}, then tap Open.`
+    : on ? (D.files ? 'Box is on Bluetooth. WiFi is off.' : 'This box firmware has no WiFi switch. Update it to v21 or later.') : 'Not connected';
+  $('#filesBtn').disabled = !on || !D.files || !!filesAt;
 }
+$('#filesBtn').addEventListener('click', async () => {
+  if ((D.log || D.rpm > 400) && !confirm('The engine is running or a recording is on. Switching to WiFi ends this drive and the recording. Switch anyway?')) return;
+  try {
+    const r = await fetch('/files');
+    if (!r.ok) return toast(await r.text());
+    filesAt = Date.now();
+    toast('Box restarting on WiFi');
+    wifiInfo();
+  } catch (e) { toast('No connection'); }
+});
 
 /* ================= check-engine codes ================= */
 function dtcRender(j) {

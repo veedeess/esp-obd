@@ -465,8 +465,35 @@ const gauges = makePanel($('#lcd'), 320, [
   { key: 'iat',  x: 107, y: 120, w: 106, h: 60,  label: 'IAT',      unit: '°F', tmpl: '###',   padB: 5, d: SMALL },
   { key: 'volt', x: 213, y: 120, w: 107, h: 60,  label: 'VOLTS',    unit: 'V',  tmpl: '##.#',  padB: 5, d: SMALL },
   { key: 'adv',  x: 0,   y: 180, w: 160, h: 60,  label: 'IGN ADV',  unit: '°',  tmpl: '###.#', padB: 5, d: SMALL },
-  { key: 'tps',  x: 160, y: 180, w: 160, h: 60,  label: 'THROTTLE', unit: '%',  tmpl: '###',   padB: 5, d: SMALL }
+  { key: 'tps',  x: 160, y: 180, w: 160, h: 60,  label: 'THROTTLE', unit: '%',  tmpl: '###',   padB: 5, d: SMALL },
+  { key: 'map',  x: 0,   y: 240, w: 160, h: 60,  label: 'MAP',      unit: 'KPA', tmpl: '###',  padB: 5, d: SMALL, draw: drawVac },
+  { key: 'bp',   x: 160, y: 240, w: 160, h: 60,  label: 'BRAKE',    unit: 'BAR', tmpl: '##',   padB: 5, d: SMALL, draw: drawBp }
 ]);
+
+// Vacuum next to MAP, against the outside pressure. That's read as MAP with the key on and the
+// engine stopped, remembered on this phone (98.5 kPa until it has seen one).
+let baro = 98.5;
+try { baro = +localStorage.getItem('espobd.baro') || 98.5; } catch (e) {}
+function baroSee(j) {
+  if (j.map == null || j.map < 85 || j.map > 106 || !(j.rpm == null || j.rpm < 100)) return;
+  if (Math.abs(j.map - baro) < 0.3) return;
+  baro = j.map;
+  try { localStorage.setItem('espobd.baro', String(baro)); } catch (e) {}
+}
+function drawVac(p, b) {
+  if (D.map == null || Date.now() - lastMsg > 1500) return;
+  const t = `VAC ${Math.max(0, (baro - D.map) * 0.2953).toFixed(1)} INHG`;
+  drawText(p, t, b.x + b.w - PAD_R - textWidth(t, 1), b.y + 12, 1, '#b4b4b4');
+}
+// Brake pressure (0x212 b6-7, raw/100 as bar; the scale isn't confirmed): bar left of the number.
+function drawBp(p, b) {
+  drawText(p, 'UNVERIFIED', b.x + b.w - PAD_R - textWidth('UNVERIFIED', 1), b.y + 12, 1, '#b4b4b4');
+  const x = b.x + 6, y = b.y + 27, w = 62, h = 18;
+  fr(p, x, y, w, h, '#3a3a3a');
+  if (D.bp == null || Date.now() - lastMsg > 1500) return;
+  const f = Math.max(0, Math.min(1, D.bp / 100));
+  if (f > 0) fr(p, x, y, Math.max(1, Math.round(w * f)), h, WHITE);
+}
 
 const num = (v, dec = 0) => {
   if (v == null) return null;
@@ -477,7 +504,8 @@ const num = (v, dec = 0) => {
 function gaugeVals() {
   return {
     rpm: num(D.rpm), mph: num(D.mph), gear: D.gear > 0 ? String(D.gear) : '-',
-    ect: num(D.ect), iat: num(D.iat), volt: num(D.volt, 1), adv: num(D.adv, 1), tps: num(D.tps)
+    ect: num(D.ect), iat: num(D.iat), volt: num(D.volt, 1), adv: num(D.adv, 1), tps: num(D.tps),
+    map: num(D.map), bp: num(D.bp)
   };
 }
 
@@ -613,7 +641,7 @@ function statusLine() {
 // characteristic. Every notification is [kind][flags][payload], flags 0x40 first piece,
 // 0x80 last piece, low 6 bits a running piece number. Kinds: 1 live data, 2 strip pixels,
 // 3 reply "<id> <code> <body>", 4 box info JSON.
-const PAGE_VER = '2026-12-01 v17';
+const PAGE_VER = '2026-12-01 v18';
 const BLE_NAME = 'ESP-OBD';
 const BLE_SVC = '251bd19c-5681-4e39-a7d2-a72479e263ed';
 const BLE_TX  = '9e4e5595-8349-4640-8bad-6d1fff01095c';   // box -> phone
@@ -718,6 +746,11 @@ function decodeLive(m) {
   j.gcar = bit(15);
   j.brake = bit(14);
   j.shiftN = m.length >= 59 ? dv.getUint8(58) : null;
+  if (m.length >= 63) {                         // v24 firmware: MAP (kPa x10), brake pressure? (raw)
+    const a = dv.getInt16(59, true), b = dv.getInt16(61, true);
+    j.map = a === -32768 ? null : a / 10;
+    j.bp = b === -32768 ? null : b / 100;       // bar, unverified scale
+  }
   return j;
 }
 
@@ -726,6 +759,7 @@ function btDeliver(kind, m) {
     const j = decodeLive(m);
     Object.assign(D, j);
     lastMsg = Date.now();
+    baroSee(j);
     onData(j);
     if (j.shiftN != null && j.shiftN !== (shSeen & 255)) shiftLoad();
   } else if (kind === 2) {

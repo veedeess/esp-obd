@@ -45,7 +45,7 @@
 #include "webpage.h"
 
 // ===================== names / network =====================
-#define FW_VERSION "2026-12-01 v24"
+#define FW_VERSION "2026-12-02 v25"
 #define HOSTNAME  "esp-obd"        // http://esp-obd.local, OTA port name
 #define AP_SSID   "ESP-OBD"
 #define AP_PASS   "your-password"  // WPA2, 8+ characters: set your own (public copy)
@@ -224,7 +224,14 @@ class BleTxCb : public NimBLECharacteristicCallbacks {
   }
 };
 
-bool fresh(int i, uint32_t maxAge = 2000) { return pt[i] && (millis() - pt[i] < maxAge); }
+// How long a value counts as current. Volts gets 8 s (v25): with the UltraGauge on the bus, PID 42
+// only comes back every ~5.1 s (the box stays quiet and reads the UltraGauge's replies), so 2 s
+// blanked it for 3 s of every 5. Everything else keeps 2 s. An explicit maxAge always wins.
+const uint32_t FRESH_MS = 2000, FRESH_VOLT_MS = 8000;
+bool fresh(int i, uint32_t maxAge = 0) {
+  if (!maxAge) maxAge = i == P_VOLT ? FRESH_VOLT_MS : FRESH_MS;
+  return pt[i] && (millis() - pt[i] < maxAge);
+}
 
 // poll pattern: R = RPM, S = speed, M = medium list, L = slow list
 // Values the car broadcasts on its own (confirmed from drive captures, live in listen-only):

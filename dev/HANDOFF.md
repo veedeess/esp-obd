@@ -1,12 +1,12 @@
 # ESP-OBD — developer handoff (read this first in a new chat)
 
 Everything a new chat needs to keep building ESP-OBD exactly like the previous one. Kept current
-with every revision. Last updated: 2026-12-02, firmware v24, page v19.
+with every revision. Last updated: 2026-12-02, firmware v25, page v19.
 
 ## Current versions
 | Piece | Version | Where |
 |---|---|---|
-| Firmware | v24, `FW_VERSION "2026-12-01 v24"`, `CFG_VER 10` | project doc `ESP-OBD_v24.ino` (later versions: `claude/ESP-OBD_vN.ino`) |
+| Firmware | v25, `FW_VERSION "2026-12-02 v25"`, `CFG_VER 10` | project doc `claude/ESP-OBD_v25.ino` |
 | WiFi files page | webpage.h v12 | project doc `claude/webpage.h` |
 | Phone gauge page | v19, `PAGE_VER '2026-12-02 v19'`, sw.js `CACHE 'esp-obd-v5'` | GitHub `veedeess/esp-obd` (GitHub Pages) |
 | Dev kit | this doc + `claude/devkit/*` | project docs, and mirrored in the repo's `dev/` folder |
@@ -72,7 +72,7 @@ I2C GPIO6/7 (mounted on a sloped panel, auto-leveled); SD SPI CS3 MOSI20 SCK8 MI
 status LED GPIO2 active-LOW. 12 V from DLC pin 16 via buck feeds board + strip (strip is always powered:
 parasitic draw is a known limit; the user's answer is the future C5 board). UltraGauge shares the bus on a splitter.
 
-## Firmware architecture (v24)
+## Firmware architecture (v25)
 - **Two boot modes** (BLE + WiFi don't fit in the C3's RAM together): Bluetooth mode (normal, ~80 KB free) and
   Files mode (hotspot ESP-OBD + web server + ArduinoOTA, BLE off, ~77 KB free). Switch via BLE route `/files`
   (RTC_NOINIT `bootMark`, software restart, phone clock kept). Back to BT when the phone leaves the WiFi (20 s),
@@ -88,6 +88,8 @@ parasitic draw is a known limit; the user's answer is the future C5 board). Ultr
   "Mounted upside down" checkbox now just sets the lateral sign; unchecked is correct for this box).
 - **Recording**: one `.rec` per Record (see format below). Drive summaries (NVS last 10 + drives.csv), shift
   log (shifts.csv, `/shift`), performance timers, sunset auto-dim, deep sleep on 30 s of bus silence.
+- **Freshness**: `fresh(i)` with no age = 2 s (`FRESH_MS`), except volts = 8 s (`FRESH_VOLT_MS`, v25). Used by
+  the live packet and the CSV rows, so both follow it. Explicit ages (`fresh(i, 500)` etc.) are unchanged.
 - **Settings**: `struct Config` saved as bytes in NVS. Append new fields at the end (older saves load with
   defaults). Bump `CFG_VER` only when a migration must change saved values, and add the step in `loadCfg()`.
 
@@ -142,6 +144,9 @@ steer_deg,steer_raw,yaw_raw,yaw2_raw,brkp_20f,brkp_212,map_kpa`. New columns go 
 - RMT LED sender (v23): flicker fix, see Strip.
 - flipZ migration (v24): IMU lateral fit -1.02 vs the car sensor in the Dec 1 recordings. (The signals doc's "needs a sign fix" note is done.)
 - MAP from 0x364 b1/2 (v24): matched PID 0B within 2 kPa (mean diff 0.2).
+- Volts max age 8 s (v25): with the UltraGauge on, PID 42 replies come every ~5.1 s (rec_2026-12-02_1447:
+  3.2, 8.3, 13.4, 18.6 s), so the 2 s age blanked volts 3 s of every 5. Box still never polls while another
+  tool is talking; this only holds the UltraGauge's last answer longer. Listen-only with no reply = NO TX as before.
 - Slot-in STFT/LTFT polling with the UltraGauge: NOT built (user picked only the brake bar). Note for later: the
   UltraGauge sends PID 00 every cycle (~0.4 s), so "PID 00 seen" is not a struggle signal; use its request
   cycle slowing/stalling past ~1 s instead.

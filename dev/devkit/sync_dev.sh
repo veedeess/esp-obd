@@ -13,7 +13,7 @@ grep -q 'your-password' "$D/firmware/ESP-OBD/ESP-OBD.ino" && grep -q 'BLE_PIN   
   || { echo "REDACTION FAILED, not syncing"; rm -f "$D/firmware/ESP-OBD/ESP-OBD.ino"; exit 1; }
 cp "$SK/webpage.h" "$D/firmware/ESP-OBD/"
 cp "$KIT/HANDOFF.md" "$D/HANDOFF.md"; cp "$KIT/README_dev.md" "$D/README.md"
-for f in setup_build.sh build.sh esp32_index_3.3.12.json run_tests.sh e2e.js files.js strip.js gauges.js wifipage.js \
+for f in setup_build.sh build.sh esp32_index_3.3.12.json run_tests.sh e2e.js files.js strip.js gauges.js themes.js wifipage.js \
          fakebox.js build_preview.py extract_wifi.py recparse.py sync_dev.sh README_dev.md; do cp "$KIT/$f" "$D/devkit/"; done
 cp "$KIT"/docs/*.md "$D/docs/"
 touch "$REPO/.nojekyll"

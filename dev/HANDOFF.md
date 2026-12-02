@@ -1,14 +1,14 @@
 # ESP-OBD — developer handoff (read this first in a new chat)
 
 Everything a new chat needs to keep building ESP-OBD exactly like the previous one. Kept current
-with every revision. Last updated: 2026-12-01, firmware v24.
+with every revision. Last updated: 2026-12-02, firmware v24, page v19.
 
 ## Current versions
 | Piece | Version | Where |
 |---|---|---|
 | Firmware | v24, `FW_VERSION "2026-12-01 v24"`, `CFG_VER 10` | project doc `ESP-OBD_v24.ino` (later versions: `claude/ESP-OBD_vN.ino`) |
 | WiFi files page | webpage.h v12 | project doc `claude/webpage.h` |
-| Phone gauge page | v18, `PAGE_VER '2026-12-01 v18'`, sw.js `CACHE 'esp-obd-v4'` | GitHub `veedeess/esp-obd` (GitHub Pages) |
+| Phone gauge page | v19, `PAGE_VER '2026-12-02 v19'`, sw.js `CACHE 'esp-obd-v5'` | GitHub `veedeess/esp-obd` (GitHub Pages) |
 | Dev kit | this doc + `claude/devkit/*` | project docs, and mirrored in the repo's `dev/` folder |
 | Preview artifact | page + fake box | https://claude.ai/artifact/95QqagT5o7ruXzRcCDEaZq (republish to the same URL) |
 
@@ -119,6 +119,17 @@ steer_deg,steer_raw,yaw_raw,yaw2_raw,brkp_20f,brkp_212,map_kpa`. New columns go 
 ## Phone page notes
 - Gauges canvas: 320 x 300 virtual px, uppercase 5x7 font only (digits, A-Z, `- . % / °`). Row 4: MAP (kPa +
   vacuum inHg vs outside pressure learned at key-on engine-off, stored in localStorage) and BRAKE pressure tile.
+- Gauge looks (v19, page only, localStorage `espobd.theme`): `lcd` = the 8-bit panel above (#lcd, 20 Hz
+  interval); `analog` and `vfd` draw on #tcv (360 x 580 virtual px) from a requestAnimationFrame loop (`tFrame`).
+  Each look = static layer (faces/scales/labels, rebuilt when size or `C.shift` changes) + moving parts + glass
+  layer. Needles use a spring (`needle(key, f, dt, w, z)`, f = 0..1 of the scale) and sweep full scale for
+  650 ms when data starts (like a cluster at key-on). Analog: tach 0-8k (hatched redline from 6500, white
+  marker at the shift point), speedo 0-140 with km/h ring, VAC inHg + VOLTS dials, COOLANT/INTAKE/IGN ADV half
+  dials, THR/BRK edgewise bars, CHECK/BRAKE/SHIFT lamps; gear window inverts white at the shift point.
+  Retro VFD: 40-segment swoosh tach (200 rpm each, amber from 6500, 1.2 s peak hold, afterglow, flashes amber
+  at the shift point), big MPH, gear box (lit amber at shift), CHECK/BRAKE/SHIFT/LISTEN words, 7 bar graphs
+  (COOL IAT VOLT ADV THR VAC BRK). Polled values with Transmit off show NO TX, never stale numbers. Setup >
+  Gauge look picker, or swipe sideways on the gauges. Colorblind rule: every state has a word or shape too.
 - Strip button in the header shows only while connected (no room next to Connect).
 - Files mode: Log tab "Switch box to WiFi" (confirm if engine running or recording).
 - Fake box (`devkit/fakebox.js`): replaces Web Bluetooth; hooks `FAKEBOX.log` (requests seen), `.filesMs`,

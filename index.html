@@ -38,6 +38,7 @@
   button:focus-visible, input:focus-visible, select:focus-visible { outline: 2px solid var(--on); outline-offset: 2px; }
   main { padding: 0 6px; }
   canvas { display: block; width: 100%; background: #000; }
+  canvas[hidden] { display: none; }
   #strip { margin-bottom: 6px; }
   .tab { display: none; }
   .tab.on { display: block; }
@@ -137,6 +138,7 @@
 
   <div class="tab on" id="tab-gauges">
     <canvas id="lcd" aria-label="Gauges"></canvas>
+    <canvas id="tcv" aria-label="Gauges" hidden></canvas>
     <p class="hint" id="txHint" hidden>Listen-only: advance and volts need Transmit on (Log tab). Everything else comes from the car's own broadcasts.</p>
   </div>
 
@@ -239,6 +241,13 @@
   </div>
 
   <div class="tab" id="tab-setup">
+    <details class="sec" data-sec="look">
+      <summary>Gauge look</summary>
+      <label class="row"><span>Gauges tab style</span>
+        <select id="themeSel"><option value="lcd">8-bit</option><option value="analog">Analog</option><option value="vfd">Retro VFD</option></select></label>
+      <p class="hint">Or swipe left or right on the gauges. Saved on this phone only. Analog: needle dials, a white marker at your shift point, and the gear window turns white when you reach it. Retro VFD: an 80s glowing dash with a bar-graph tach that holds its peak for a moment. Both light the word SHIFT, and the warning lamps are words, so nothing depends on color alone.</p>
+    </details>
+
     <details class="sec" data-sec="shift">
       <summary>Shift light</summary>
       <label class="row"><span>Sweep starts at (rpm)</span><input type="number" data-k="rpmLo" step="100" inputmode="numeric"></label>
@@ -509,6 +518,474 @@ function gaugeVals() {
   };
 }
 
+/* ================= gauge themes: 8-bit / Analog / Retro VFD ================= */
+// Page-only looks for the Gauges tab, saved on this phone. '8-bit' is the LCD panel above.
+// 'Analog' and 'Retro VFD' draw on their own canvas (#tcv, 360 x 580 virtual px) every animation
+// frame, so needles and bars move smoothly between the box's 20 updates a second. Each look has a
+// static layer (faces, scales, labels: drawn once per size), the moving parts, then a glass layer.
+const THEMES = ['lcd', 'analog', 'vfd'];
+const THEME_NAME = { lcd: '8-bit', analog: 'Analog', vfd: 'Retro VFD' };
+let theme = 'lcd';
+try { theme = localStorage.getItem('espobd.theme') || 'lcd'; } catch (e) {}
+if (!THEMES.includes(theme)) theme = 'lcd';
+const TW = 360, TH = 580, TAU = Math.PI * 2;
+const tcv = $('#tcv'), tg = tcv.getContext('2d');
+let tk = 1, tLayers = null, tKey = '', tLast = 0, tWasLive = false, tSweep = -1e9;
+const clamp = (x, a, b) => Math.max(a, Math.min(b, x));
+const shiftAt = () => +C.shift || 6200;
+const vacIn = () => D.map == null ? null : Math.max(0, (baro - D.map) * 0.2953);   // inHg below outside air
+const FF = '"Roboto Condensed","sans-serif-condensed","Arial Narrow","Liberation Sans Narrow",Roboto,Arial,sans-serif';
+
+function setTheme(t, say) {
+  if (!THEMES.includes(t)) t = 'lcd';
+  theme = t;
+  try { localStorage.setItem('espobd.theme', t); } catch (e) {}
+  $('#lcd').hidden = t !== 'lcd';
+  tcv.hidden = t === 'lcd';
+  $('#themeSel').value = t;
+  tKey = '';
+  tSweep = performance.now();          // a new look gets the wake-up needle sweep
+  if (say) toast(THEME_NAME[t]);
+}
+
+// Needles ride a spring, like a stepper-driven gauge: w = how quick, z = how much it settles
+// (below 1 it overshoots a hair). f is 0..1 across the scale. Sub-stepped so a slow frame can't upset it.
+const NEED = {};
+function needle(key, f, dt, w, z) {
+  const n = NEED[key] || (NEED[key] = { v: 0, vel: 0 });
+  for (let left = dt; left > 0; left -= 1 / 120) {
+    const h = Math.min(left, 1 / 120);
+    n.vel += (w * w * (f - n.v) - 2 * z * w * n.vel) * h;
+    n.v += n.vel * h;
+  }
+  return clamp(n.v, -0.03, 1.04);
+}
+
+function tFrame(ts) {
+  requestAnimationFrame(tFrame);
+  if (theme === 'lcd' || document.hidden || !$('#tab-gauges').classList.contains('on')) { tLast = 0; return; }
+  const cssW = tcv.clientWidth;
+  if (!cssW) return;
+  const w = Math.round(cssW * (window.devicePixelRatio || 1));
+  if (tcv.width !== w) {
+    tcv.width = w; tk = w / TW; tcv.height = Math.round(TH * tk);
+    tcv.style.height = (TH * cssW / TW) + 'px'; tKey = '';
+  }
+  const key = theme + w + ':' + shiftAt();
+  if (key !== tKey) {
+    const mk = () => { const cv = document.createElement('canvas'); cv.width = tcv.width; cv.height = tcv.height;
+      const c = cv.getContext('2d'); c.setTransform(tk, 0, 0, tk, 0, 0); return [cv, c]; };
+    const [b, bc] = mk(), [gl, gc] = mk();
+    (theme === 'analog' ? anStatic : vfStatic)(bc, gc);
+    tLayers = { b, gl }; tKey = key;
+  }
+  const dt = tLast ? Math.min(0.1, (ts - tLast) / 1000) : 1 / 60;
+  tLast = ts;
+  const L = Date.now() - lastMsg < 1500;
+  if (L && !tWasLive) tSweep = ts;     // data just arrived: sweep like a cluster at key-on
+  tWasLive = L;
+  tg.setTransform(1, 0, 0, 1, 0, 0);
+  tg.drawImage(tLayers.b, 0, 0);
+  tg.setTransform(tk, 0, 0, tk, 0, 0);
+  (theme === 'analog' ? anDraw : vfDraw)(tg, dt, ts, L, L && ts - tSweep < 650);
+  tg.setTransform(1, 0, 0, 1, 0, 0);
+  tg.drawImage(tLayers.gl, 0, 0);
+}
+
+function rrect(c, x, y, w, h, r) {
+  c.beginPath(); c.moveTo(x + r, y); c.arcTo(x + w, y, x + w, y + h, r); c.arcTo(x + w, y + h, x, y + h, r);
+  c.arcTo(x, y + h, x, y, r); c.arcTo(x, y, x + w, y, r); c.closePath();
+}
+function txt(c, s, x, y, size, col, align = 'center', weight = 'bold') {
+  c.font = `${weight} ${size}px ${FF}`; c.fillStyle = col; c.textAlign = align; c.textBaseline = 'middle';
+  c.fillText(s, x, y);
+}
+
+/* ---------- Analog: needle dials ---------- */
+// a0..a1 is the sweep in canvas angles (0 = 3 o'clock, clockwise). Semis are half dials.
+const AN = {
+  tach: { cx: 180, cy: 156, r: 140, a0: 0.75 * Math.PI, a1: 2.25 * Math.PI },
+  spd:  { cx: 108, cy: 404, r: 96,  a0: 0.75 * Math.PI, a1: 2.25 * Math.PI },
+  vac:  { cx: 288, cy: 350, r: 46,  a0: 0.8 * Math.PI,  a1: 2.2 * Math.PI },
+  volt: { cx: 288, cy: 448, r: 46,  a0: 0.8 * Math.PI,  a1: 2.2 * Math.PI },
+  ect:  { cx: 60,  cy: 548, r: 41,  a0: Math.PI, a1: TAU, semi: 1 },
+  iat:  { cx: 180, cy: 548, r: 41,  a0: Math.PI, a1: TAU, semi: 1 },
+  adv:  { cx: 300, cy: 548, r: 41,  a0: Math.PI, a1: TAU, semi: 1 }
+};
+const ANG = (d, f) => d.a0 + f * (d.a1 - d.a0);
+const AN_BARS = [{ k: 'tps', lab: 'THR', x: 10 }, { k: 'bp', lab: 'BRK', x: 326 }];
+const AN_BAR = { y: 186, h: 88, w: 24 };
+
+function anShape(c, d, rr, ext) {
+  c.beginPath();
+  if (d.semi) { c.arc(d.cx, d.cy, rr, Math.PI, TAU); c.lineTo(d.cx + rr, d.cy + ext); c.lineTo(d.cx - rr, d.cy + ext); c.closePath(); }
+  else c.arc(d.cx, d.cy, rr, 0, TAU);
+}
+function anFace(c, d) {
+  const { cx, cy, r } = d;
+  let g = c.createLinearGradient(cx - r, cy - r, cx + r * 0.7, cy + r);       // brushed bezel
+  g.addColorStop(0, '#c4c4c4'); g.addColorStop(0.3, '#4a4a4a'); g.addColorStop(0.62, '#1e1e1e'); g.addColorStop(1, '#9a9a9a');
+  c.fillStyle = g; anShape(c, d, r + 6, 30); c.fill();
+  c.fillStyle = '#000'; anShape(c, d, r + 2, 27); c.fill();
+  g = c.createRadialGradient(cx, cy - r * 0.3, r * 0.05, cx, cy, r * 1.05);
+  g.addColorStop(0, '#222'); g.addColorStop(1, '#060606');
+  c.fillStyle = g; anShape(c, d, r, 25); c.fill();
+}
+function anTicks(c, d, n, len, wid, col, r1 = 0.94) {
+  c.strokeStyle = col; c.lineWidth = wid; c.lineCap = 'butt'; c.beginPath();
+  for (let i = 0; i <= n; i++) {
+    const a = ANG(d, i / n), co = Math.cos(a), si = Math.sin(a);
+    c.moveTo(d.cx + co * d.r * (r1 - len), d.cy + si * d.r * (r1 - len));
+    c.lineTo(d.cx + co * d.r * r1, d.cy + si * d.r * r1);
+  }
+  c.stroke();
+}
+function anNums(c, d, list, rad, size, col) {
+  for (const [f, s] of list) {
+    const a = ANG(d, f);
+    txt(c, s, d.cx + Math.cos(a) * d.r * rad, d.cy + Math.sin(a) * d.r * rad + 1, size, col);
+  }
+}
+// a warning band on the scale: solid fill plus white hatching, so it reads without seeing the color
+function anBand(c, d, f0, f1, r0, r1, col) {
+  c.save();
+  c.beginPath(); c.arc(d.cx, d.cy, d.r * r1, ANG(d, f0), ANG(d, f1));
+  c.arc(d.cx, d.cy, d.r * r0, ANG(d, f1), ANG(d, f0), true); c.closePath();
+  c.fillStyle = col; c.fill(); c.clip();
+  c.strokeStyle = 'rgba(255,255,255,0.6)'; c.lineWidth = 1.1; c.beginPath();
+  for (let x = d.cx - 3 * d.r; x < d.cx + d.r; x += 4.5) { c.moveTo(x, d.cy - d.r); c.lineTo(x + 2 * d.r, d.cy + d.r); }
+  c.stroke(); c.restore();
+}
+function anWin(c, x, y, w, h) {                  // recessed readout window
+  rrect(c, x - 1.5, y - 1.5, w + 3, h + 3, 4); c.fillStyle = '#3a3a3a'; c.fill();
+  rrect(c, x, y, w, h, 3); c.fillStyle = '#0a0a0a'; c.fill();
+}
+
+function anStatic(c, gl) {
+  c.fillStyle = '#000'; c.fillRect(0, 0, TW, TH);
+  const T = AN.tach, S = AN.spd, V = AN.vac, B = AN.volt;
+  for (const d of Object.values(AN)) anFace(c, d);
+
+  // tach 0-8 x1000, redline band from 6500, white marker at the Setup shift point
+  anBand(c, T, 6500 / 8000, 1, 0.78, 0.94, '#b0241c');
+  anTicks(c, T, 32, 0.06, 1.4, '#bdbdbd');
+  anTicks(c, T, 16, 0.10, 2.2, '#e2e2e2');
+  anTicks(c, T, 8, 0.16, 4.2, '#fff');
+  anNums(c, T, [...Array(9)].map((_, i) => [i / 8, String(i)]), 0.66, 27, '#fff');
+  txt(c, 'x1000 r/min', T.cx, T.cy - T.r * 0.24, 11, '#9c9c9c', 'center', 'normal');
+  const sa = ANG(T, clamp(shiftAt() / 8000, 0, 1));
+  c.save(); c.translate(T.cx, T.cy); c.rotate(sa);
+  c.fillStyle = '#fff'; c.beginPath(); c.moveTo(T.r * 0.955, 0); c.lineTo(T.r * 1.03, -6); c.lineTo(T.r * 1.03, 6); c.closePath(); c.fill();
+  c.restore();
+  anWin(c, T.cx - 31, T.cy + T.r * 0.5 - 37, 62, 74);
+  txt(c, 'GEAR', T.cx, T.cy + T.r * 0.5 + 47, 10, '#9c9c9c');
+
+  // speedo 0-140 mph, with a km/h ring inside like a European cluster
+  anTicks(c, S, 28, 0.06, 1.3, '#bdbdbd');
+  anTicks(c, S, 14, 0.10, 2, '#e2e2e2');
+  anTicks(c, S, 7, 0.15, 3.4, '#fff');
+  anNums(c, S, [...Array(8)].map((_, i) => [i / 7, String(i * 20)]), 0.66, 17, '#fff');
+  const km = [];
+  for (let k = 0; k <= 220; k += 40) km.push([k / 1.609 / 140, String(k)]);
+  anNums(c, S, km, 0.43, 9, '#8a8a8a');
+  txt(c, 'MPH', S.cx, S.cy - S.r * 0.27, 13, '#e6e6e6');
+  txt(c, 'km/h', S.cx, S.cy - S.r * 0.13, 8, '#8a8a8a', 'center', 'normal');
+  anWin(c, S.cx - 28, S.cy + S.r * 0.5 - 12, 56, 24);
+
+  // vacuum 0-30 inHg, volts 8-16 with a low-charge band
+  anTicks(c, V, 30, 0.07, 1, '#bdbdbd');
+  anTicks(c, V, 6, 0.14, 2.4, '#fff');
+  anNums(c, V, [[0, '0'], [0.5, '15'], [1, '30']], 0.6, 11, '#fff');
+  txt(c, 'VAC inHg', V.cx, V.cy - V.r * 0.24, 8, '#bdbdbd');
+  anWin(c, V.cx - 18, V.cy + V.r * 0.66 - 7, 36, 14);
+  anBand(c, B, 0, 3.5 / 8, 0.8, 0.94, '#b0241c');
+  anTicks(c, B, 16, 0.07, 1, '#bdbdbd');
+  anTicks(c, B, 4, 0.14, 2.4, '#fff');
+  anNums(c, B, [[0, '8'], [0.5, '12'], [1, '16']], 0.6, 11, '#fff');
+  txt(c, 'VOLTS', B.cx, B.cy - B.r * 0.24, 8, '#bdbdbd');
+  anWin(c, B.cx - 18, B.cy + B.r * 0.66 - 7, 36, 14);
+
+  // half dials along the bottom
+  const semi = (d, n, maj, labs, name, band) => {
+    if (band) anBand(c, d, band, 1, 0.8, 0.94, '#b0241c');
+    anTicks(c, d, n, 0.08, 1, '#bdbdbd');
+    anTicks(c, d, maj, 0.16, 2.2, '#fff');
+    anNums(c, d, labs, 0.6, 10, '#fff');
+    txt(c, name, d.cx - d.r + 2, d.cy + 14, 9, '#9c9c9c', 'left');
+  };
+  semi(AN.ect, 16, 4, [[0, '100'], [0.5, '180'], [1, '260']], 'COOLANT', 130 / 160);
+  semi(AN.iat, 16, 4, [[0, '-20'], [0.5, '60'], [1, '140']], 'INTAKE');
+  semi(AN.adv, 12, 6, [[0, '-10'], [0.5, '20'], [1, '50']], 'IGN ADV');
+
+  // throttle and brake pressure as edgewise meters in the tach's lower corners
+  for (const b of AN_BARS) {
+    anWin(c, b.x, AN_BAR.y, AN_BAR.w, AN_BAR.h);
+    for (let i = 1; i < 4; i++) c.fillStyle = '#4a4a4a', c.fillRect(b.x + 2, AN_BAR.y + AN_BAR.h * i / 4, AN_BAR.w - 4, 1);
+    txt(c, b.lab, b.x + AN_BAR.w / 2, AN_BAR.y - 9, 10, '#9c9c9c');
+  }
+
+  // glass: a soft highlight across the top of each round dial
+  for (const d of [T, S, V, B]) {
+    gl.save(); gl.beginPath(); gl.arc(d.cx, d.cy, d.r, 0, TAU); gl.clip();
+    const g = gl.createLinearGradient(0, d.cy - d.r, 0, d.cy);
+    g.addColorStop(0, 'rgba(255,255,255,0.10)'); g.addColorStop(1, 'rgba(255,255,255,0)');
+    gl.fillStyle = g; gl.beginPath(); gl.ellipse(d.cx, d.cy - d.r * 0.5, d.r * 0.9, d.r * 0.55, 0, 0, TAU); gl.fill();
+    gl.restore();
+  }
+}
+
+function anNeedle(c, d, f, len, col = '#ff6b1a') {
+  const r = d.r;
+  c.save(); c.translate(d.cx, d.cy); c.rotate(ANG(d, f));
+  c.shadowColor = 'rgba(0,0,0,0.75)'; c.shadowBlur = 4 * tk; c.shadowOffsetX = 2 * tk; c.shadowOffsetY = 3 * tk;
+  const w = Math.max(2.4, r * 0.04);
+  c.fillStyle = col; c.beginPath();
+  c.moveTo(-r * 0.17, -w); c.lineTo(r * len, -0.9); c.lineTo(r * len, 0.9); c.lineTo(-r * 0.17, w); c.closePath(); c.fill();
+  c.shadowColor = 'transparent';
+  c.fillStyle = 'rgba(255,255,255,0.35)'; c.fillRect(r * 0.1, -0.5, r * (len - 0.15), 1);   // lit edge
+  const hr = Math.max(5, r * 0.08);
+  const g = c.createRadialGradient(-hr * 0.3, -hr * 0.3, 0, 0, 0, hr);
+  g.addColorStop(0, '#6a6a6a'); g.addColorStop(1, '#111');
+  c.fillStyle = g; c.beginPath(); c.arc(0, 0, hr, 0, TAU); c.fill();
+  c.restore();
+}
+function anLamp(c, x, y, w, h, s, on, fill, ink) {
+  rrect(c, x, y, w, h, 4);
+  if (on) { c.fillStyle = fill; c.fill(); txt(c, s, x + w / 2, y + h / 2 + 0.5, 12, ink); }
+  else { c.strokeStyle = '#2e2e2e'; c.lineWidth = 1.2; c.stroke(); txt(c, s, x + w / 2, y + h / 2 + 0.5, 12, '#363636'); }
+}
+
+function anDraw(c, dt, ts, L, sw) {
+  const T = AN.tach, S = AN.spd;
+  const has = v => L && v != null;
+  const fr = (v, lo, hi) => sw ? 1 : has(v) ? (v - lo) / (hi - lo) : 0;
+  const ntx = k => L && D.lo && D[k] == null;
+  const shift = L && D.gear > 0 && D.rpm >= shiftAt();
+  const vac = vacIn();
+
+  // gear window: turns white with black numeral at the shift point
+  const gx = T.cx - 31, gy = T.cy + T.r * 0.5 - 37;
+  if (shift) { rrect(c, gx, gy, 62, 74, 3); c.fillStyle = '#fff'; c.fill(); }
+  txt(c, has(D.gear) && D.gear > 0 ? String(D.gear) : '-', T.cx, gy + 39, 62, shift ? '#000' : '#fff');
+  anLamp(c, T.cx - 30, T.cy - T.r * 0.5, 60, 20, 'SHIFT', shift, '#ffb000', '#000');
+
+  // readout windows
+  txt(c, has(D.mph) ? String(Math.round(D.mph)).padStart(3, ' ') : '---', S.cx, S.cy + S.r * 0.5 + 1, 18, '#f2f2f2');
+  txt(c, has(vac) ? vac.toFixed(1) : '--', AN.vac.cx, AN.vac.cy + AN.vac.r * 0.66 + 0.5, 11, '#f2f2f2');
+  txt(c, ntx('volt') ? 'NO TX' : has(D.volt) ? D.volt.toFixed(1) : '--', AN.volt.cx, AN.volt.cy + AN.volt.r * 0.66 + 0.5, ntx('volt') ? 9 : 11, '#f2f2f2');
+  const semiVal = (d, s, unit) => txt(c, s + unit, d.cx + d.r - 2, d.cy + 14, 11, '#f2f2f2', 'right');
+  semiVal(AN.ect, has(D.ect) ? String(Math.round(D.ect)) : '--', '°F');
+  semiVal(AN.iat, has(D.iat) ? String(Math.round(D.iat)) : '--', '°F');
+  semiVal(AN.adv, ntx('adv') ? 'NO TX' : has(D.adv) ? D.adv.toFixed(1) : '--', ntx('adv') ? '' : '°');
+
+  // edgewise bars
+  for (const b of AN_BARS) {
+    const v = D[b.k], f = clamp(needle('bar' + b.k, fr(v, 0, 100), dt, 22, 0.9), 0, 1);
+    const h = Math.round((AN_BAR.h - 4) * f);
+    if (h > 0) {
+      const g = c.createLinearGradient(b.x, 0, b.x + AN_BAR.w, 0);
+      g.addColorStop(0, '#9a9a9a'); g.addColorStop(0.5, '#fff'); g.addColorStop(1, '#9a9a9a');
+      c.fillStyle = g; c.fillRect(b.x + 3, AN_BAR.y + AN_BAR.h - 2 - h, AN_BAR.w - 6, h);
+    }
+    txt(c, has(v) ? String(Math.round(v)) + (b.k === 'tps' ? '%' : '') : '--', b.x + AN_BAR.w / 2, AN_BAR.y + AN_BAR.h + 11, 12, '#f2f2f2');
+  }
+
+  // warning lamps: the word is the signal, the color is extra
+  anLamp(c, 8, 8, 66, 22, 'CHECK', L && D.mil, '#ffb000', '#000');
+  anLamp(c, 286, 8, 66, 22, 'BRAKE', L && D.brake, '#e0281e', '#fff');
+
+  // needles last, on top
+  anNeedle(c, T, needle('tach', fr(D.rpm, 0, 8000), dt, 26, 0.72), 0.86);
+  anNeedle(c, S, needle('spd', fr(D.mph, 0, 140), dt, 15, 0.8), 0.84);
+  anNeedle(c, AN.vac, needle('vac', fr(vac, 0, 30), dt, 12, 0.75), 0.8);
+  anNeedle(c, AN.volt, needle('volt', fr(D.volt, 8, 16), dt, 10, 0.85), 0.8);
+  anNeedle(c, AN.ect, needle('ect', fr(D.ect, 100, 260), dt, 8, 0.9), 0.82);
+  anNeedle(c, AN.iat, needle('iat', fr(D.iat, -20, 140), dt, 8, 0.9), 0.82);
+  anNeedle(c, AN.adv, needle('adv', fr(D.adv, -10, 50), dt, 12, 0.8), 0.82);
+}
+
+/* ---------- Retro VFD: 80s vacuum-fluorescent dash ---------- */
+// Glowing mint segments with the unlit ones faintly visible, like the real tubes. Amber marks the
+// redline, hot coolant and the warning words; every warning also has its word or position.
+const VC = '#52f5d4', VA = '#ffb43c', VGHOST = 0.075, VSK = 0.14;
+const VN = 40;                                         // tach segments, 200 rpm each
+const VRED = Math.round(6500 / 200);                   // first redline segment
+const vx = t => 16 + 326 * t, ve = t => 1 - (1 - t) * (1 - t);
+const vyb = t => 170 - 104 * ve(t), vth = t => 20 + 30 * t;
+const VTT = [['CHECK', 16, 12], ['BRAKE', 84, 12], ['SHIFT', 16, 38], ['LISTEN', 84, 38]];
+const VBARS = [
+  { k: 'ect', lab: 'COOL', lo: 100, hi: 260, warn: 230, fmt: v => num(v) },
+  { k: 'iat', lab: 'IAT', lo: -20, hi: 140, fmt: v => num(v) },
+  { k: 'volt', lab: 'VOLT', lo: 8, hi: 16, fmt: v => num(v, 1) },
+  { k: 'adv', lab: 'ADV', lo: -10, hi: 50, fmt: v => Math.abs(v) < 9.95 ? num(v, 1) : num(v) },
+  { k: 'tps', lab: 'THR', lo: 0, hi: 100, fmt: v => num(v) },
+  { k: 'vac', lab: 'VAC', lo: 0, hi: 30, fmt: v => num(v, 1) },
+  { k: 'bp', lab: 'BRK', lo: 0, hi: 100, fmt: v => num(v) }
+];
+const VB = { x0: 9, pitch: 49, vy: 356, top: 384, bot: 556, n: 16, ly: 562 };
+const vfLv = new Float32Array(VN);
+const vfPeak = { i: 0, t: 0 };
+
+function vfTachSeg(P, i) {
+  const t0 = i / VN, t1 = (i + 0.74) / VN, s0 = vth(t0) * 0.32, s1 = vth(t1) * 0.32;
+  P.moveTo(vx(t0), vyb(t0)); P.lineTo(vx(t1), vyb(t1));
+  P.lineTo(vx(t1) + s1, vyb(t1) - vth(t1)); P.lineTo(vx(t0) + s0, vyb(t0) - vth(t0)); P.closePath();
+}
+// one seven-segment digit with pointed segment ends, leaning like 80s italics
+function vfDigit(P, ch, x, y, w, h, t) {
+  const lit = SEGS[ch] ?? '', g = Math.max(0.6, t * 0.16), m = y + h / 2;
+  const X = (px, py) => px + VSK * (y + h - py);
+  const pt = (px, py, first) => first ? P.moveTo(X(px, py), py) : P.lineTo(X(px, py), py);
+  const H = (x0, x1, yc) => { pt(x0 + g, yc, 1); pt(x0 + g + t / 2, yc - t / 2); pt(x1 - g - t / 2, yc - t / 2);
+    pt(x1 - g, yc); pt(x1 - g - t / 2, yc + t / 2); pt(x0 + g + t / 2, yc + t / 2); P.closePath(); };
+  const V = (xc, y0, y1) => { pt(xc, y0 + g, 1); pt(xc + t / 2, y0 + g + t / 2); pt(xc + t / 2, y1 - g - t / 2);
+    pt(xc, y1 - g); pt(xc - t / 2, y1 - g - t / 2); pt(xc - t / 2, y0 + g + t / 2); P.closePath(); };
+  const l = x + t / 2, r = x + w - t / 2, tp = y + t / 2, bt = y + h - t / 2;
+  for (const s of lit) switch (s) {
+    case 'a': H(l, r, tp); break; case 'g': H(l, r, m); break; case 'd': H(l, r, bt); break;
+    case 'f': V(l, tp, m); break; case 'b': V(r, tp, m); break; case 'e': V(l, m, bt); break; case 'c': V(r, m, bt); break;
+  }
+}
+// a number right-aligned into n digit cells ('14.2' in 3 cells); null or too long = dashes
+function vfNum(P, s, n, x, y, w, h, t, gap) {
+  let digs = [], dotAt = -1;
+  if (s != null) for (const ch of s) { if (ch === '.') dotAt = digs.length - 1; else digs.push(ch); }
+  if (s == null || digs.length > n) { digs = Array(n).fill('-'); dotAt = -1; }
+  const off = n - digs.length;
+  digs.forEach((ch, i) => vfDigit(P, ch, x + (i + off) * (w + gap), y, w, h, t));
+  if (dotAt >= 0) {
+    const cx = x + (dotAt + off) * (w + gap) + w + gap / 2, cy = y + h - t / 2;
+    P.moveTo(cx + t * 0.55, cy); P.arc(cx, cy, t * 0.55, 0, TAU);
+  }
+}
+function vfCells(P, n, x, y, w, h, t, gap, dots) {   // ghost '8's (and dots) for a readout
+  for (let i = 0; i < n; i++) {
+    vfDigit(P, '8', x + i * (w + gap), y, w, h, t);
+    if (dots && i < n - 1) { const cx = x + i * (w + gap) + w + gap / 2, cy = y + h - t / 2; P.moveTo(cx + t * 0.55, cy); P.arc(cx, cy, t * 0.55, 0, TAU); }
+  }
+}
+// 5x7 dot-matrix text from the same font as the 8-bit panel, round dots like a VFD grid
+function vfText(P, str, x, y, d) {
+  for (const ch of str) {
+    const cols = FONT[ch] || FONT[' '];
+    for (let i = 0; i < 5; i++) for (let j = 0; j < 7; j++) if ((cols[i] >> j) & 1) {
+      const px = x + i * d + d / 2 + VSK * (6 - j) * d, py = y + j * d + d / 2;
+      P.moveTo(px + d * 0.42, py); P.arc(px, py, d * 0.42, 0, TAU);
+    }
+    x += 6 * d;
+  }
+}
+const vfTW = (s, d) => [...s].length * 6 * d - d;
+function vfBox(P, x, y, w, h) { P.rect(x, y, w, h); P.rect(x + 1.4, y + 1.4, w - 2.8, h - 2.8); }   // outline as a fill (evenodd)
+function vfGlow(c, P, col, blur = 9) {
+  c.save();
+  c.fillStyle = col; c.shadowColor = col; c.shadowBlur = blur * tk; c.fill(P, 'evenodd');
+  c.shadowBlur = 0; c.fillStyle = 'rgba(255,255,255,0.3)'; c.fill(P, 'evenodd');
+  c.restore();
+}
+function vfGhost(c, P, col) { c.save(); c.globalAlpha = VGHOST; c.fillStyle = col; c.fill(P, 'evenodd'); c.restore(); }
+const vfSlab = (P, b, i, j) => {                       // bar-graph slab j (0 = bottom) in column i
+  const x = VB.x0 + i * VB.pitch + 11.5, pitch = (VB.bot - VB.top + 2.9) / VB.n;
+  const y1 = VB.bot - j * pitch, y0 = y1 - pitch + 2.9, s = VSK * (y1 - y0);
+  P.moveTo(x, y1); P.lineTo(x + 26, y1); P.lineTo(x + 26 + s, y0); P.lineTo(x + s, y0); P.closePath();
+};
+
+function vfStatic(c, gl) {
+  const g0 = c.createRadialGradient(180, 260, 20, 180, 290, 380);
+  g0.addColorStop(0, '#04130f'); g0.addColorStop(1, '#000201');
+  c.fillStyle = g0; c.fillRect(0, 0, TW, TH);
+  const gC = new Path2D(), gA = new Path2D(), lit = new Path2D(), litDim = new Path2D();
+  for (let i = 0; i < VN; i++) vfTachSeg(i >= VRED ? gA : gC, i);
+  for (let k = 0; k <= 8; k++) vfText(lit, String(k), vx(k / 8) - 3.5, vyb(k / 8) + 5, 1.3);
+  const st = clamp(shiftAt() / 200, 0, VN) / VN;      // shift point: a little pointer above the band
+  const sx = vx(st) + vth(st) * 0.32 + 2, sy = vyb(st) - vth(st) - 4;
+  lit.moveTo(sx - 4.5, sy - 7); lit.lineTo(sx + 4.5, sy - 7); lit.lineTo(sx, sy); lit.closePath();
+  vfCells(gC, 4, 232, 106, 20, 38, 5, 6);
+  vfText(litDim, 'RPM', 334 - vfTW('RPM', 1.6), 152, 1.6);
+  vfText(litDim, 'X1000', 66, 170, 1.1);
+  vfCells(gC, 3, 18, 196, 54, 116, 12, 14);
+  vfText(litDim, 'MPH', 208 - vfTW('MPH', 2), 320, 2);
+  vfBox(litDim, 244, 190, 100, 146);
+  vfText(litDim, 'GEAR', 294 - vfTW('GEAR', 1.6) / 2, 197, 1.6);
+  vfCells(gC, 1, 265, 222, 52, 100, 12, 0);
+  for (const [s, x, y] of VTT) { vfBox(gC, x, y, 60, 20); vfText(gC, s, x + 30 - vfTW(s, 1.4) / 2, y + 5, 1.4); }
+  VBARS.forEach((b, i) => {
+    const x = VB.x0 + i * VB.pitch;
+    vfCells(gC, 3, x + 8, VB.vy, 9, 20, 2.6, 3, true);
+    for (let j = 0; j < VB.n; j++) vfSlab(b.warn && b.lo + (j + 0.5) * (b.hi - b.lo) / VB.n >= b.warn ? gA : gC, b, i, j);
+    vfText(litDim, b.lab, x + 24.5 - vfTW(b.lab, 1.25) / 2, VB.ly, 1.25);
+  });
+  vfGhost(c, gC, VC); vfGhost(c, gA, VA);
+  vfGlow(c, lit, VC, 6);
+  c.save(); c.globalAlpha = 0.62; vfGlow(c, litDim, VC, 5); c.restore();
+
+  // glass: the fine grid in front of the phosphor, a smoked reflection, darker corners
+  gl.save(); gl.setTransform(1, 0, 0, 1, 0, 0);
+  gl.fillStyle = 'rgba(0,0,0,0.32)';
+  const step = Math.max(2, Math.round(2.2 * tk)), lw = Math.max(1, Math.round(0.75 * tk));
+  for (let y = 0; y < gl.canvas.height; y += step) gl.fillRect(0, y, gl.canvas.width, lw);
+  gl.restore();
+  let g = gl.createLinearGradient(0, 0, TW * 0.6, TH * 0.5);
+  g.addColorStop(0, 'rgba(255,255,255,0.06)'); g.addColorStop(0.45, 'rgba(255,255,255,0.015)'); g.addColorStop(0.46, 'rgba(255,255,255,0)');
+  gl.fillStyle = g; gl.fillRect(0, 0, TW, TH);
+  g = gl.createRadialGradient(180, 290, 160, 180, 290, 400);
+  g.addColorStop(0, 'rgba(0,0,0,0)'); g.addColorStop(1, 'rgba(0,0,0,0.55)');
+  gl.fillStyle = g; gl.fillRect(0, 0, TW, TH);
+}
+
+function vfDraw(c, dt, ts, L, sw) {
+  const has = v => L && v != null;
+  const shift = L && D.gear > 0 && D.rpm >= shiftAt();
+  const blink = shift && ts % 180 < 90;
+  const C1 = new Path2D(), A1 = new Path2D();
+
+  // tach: lit segments, a short afterglow as they go out, and a peak marker that holds 1.2 s
+  const n = sw ? VN : has(D.rpm) ? clamp(Math.round(D.rpm / 200), 0, VN) : 0;
+  if (n > vfPeak.i || sw) { vfPeak.i = n; vfPeak.t = ts; }
+  else if (ts - vfPeak.t > 1200 && vfPeak.i > n) { vfPeak.i--; vfPeak.t = ts - 1160; }
+  for (let i = 0; i < VN; i++) {
+    if (i < n) vfLv[i] = 1; else vfLv[i] *= Math.exp(-dt / 0.06);
+    if (i < n && !(shift && !blink)) vfTachSeg(i >= VRED || shift ? A1 : C1, i);
+  }
+  c.save();
+  for (let i = n; i < VN; i++) if (vfLv[i] > 0.04) {      // fading ones, drawn one by one
+    const P = new Path2D(); vfTachSeg(P, i);
+    c.globalAlpha = vfLv[i] * 0.8; c.fillStyle = i >= VRED ? VA : VC; c.fill(P);
+  }
+  c.restore();
+  if (L && vfPeak.i > n && vfPeak.i > 0) vfTachSeg(vfPeak.i - 1 >= VRED ? A1 : C1, vfPeak.i - 1);
+
+  vfNum(C1, has(D.rpm) ? String(Math.round(D.rpm)) : null, 4, 232, 106, 20, 38, 5, 6);
+  vfNum(C1, has(D.mph) ? String(Math.round(D.mph)) : null, 3, 18, 196, 54, 116, 12, 14);
+  if (shift) { const P = new Path2D(); P.rect(247, 211, 94, 122); vfGlow(c, P, VA, 14); }
+  const gp = shift ? new Path2D() : C1;
+  vfDigit(gp, has(D.gear) && D.gear > 0 ? String(D.gear) : '-', 265, 222, 52, 100, 12);
+
+  // warning words
+  const on = { CHECK: L && D.mil, BRAKE: L && D.brake, SHIFT: shift, LISTEN: L && D.lo };
+  for (const [s, x, y] of VTT) if (on[s]) {
+    const P = s === 'LISTEN' ? C1 : A1;
+    vfBox(P, x, y, 60, 20); vfText(P, s, x + 30 - vfTW(s, 1.4) / 2, y + 5, 1.4);
+  }
+
+  // bar graphs with readouts
+  VBARS.forEach((b, i) => {
+    const x = VB.x0 + i * VB.pitch, v = b.k === 'vac' ? vacIn() : D[b.k];
+    const ntx = L && D.lo && (b.k === 'volt' || b.k === 'adv') && v == null;
+    if (ntx) vfText(A1, 'NO TX', x + 24.5 - vfTW('NO TX', 1) / 2, VB.vy + 6, 1);
+    else vfNum(C1, has(v) ? b.fmt(v) : null, 3, x + 8, VB.vy, 9, 20, 2.6, 3);
+    const f = needle('vf' + b.k, sw ? 1 : has(v) ? (v - b.lo) / (b.hi - b.lo) : 0, dt, 16, 0.95);
+    const cnt = clamp(Math.round(f * VB.n), 0, VB.n);
+    for (let j = 0; j < cnt; j++) vfSlab(b.warn && b.lo + (j + 0.5) * (b.hi - b.lo) / VB.n >= b.warn ? A1 : C1, b, i, j);
+  });
+
+  vfGlow(c, C1, VC);
+  vfGlow(c, A1, VA);
+  if (shift) {                                        // gear numeral cut out of the lit amber box
+    c.save(); c.fillStyle = '#021'; c.fill(gp); c.restore();
+  }
+}
+
 /* ================= G-meter + times tab ================= */
 const trail = [];
 const peak = { acc: 0, brk: 0, lat: 0 };
@@ -641,7 +1118,7 @@ function statusLine() {
 // characteristic. Every notification is [kind][flags][payload], flags 0x40 first piece,
 // 0x80 last piece, low 6 bits a running piece number. Kinds: 1 live data, 2 strip pixels,
 // 3 reply "<id> <code> <body>", 4 box info JSON.
-const PAGE_VER = '2026-12-01 v18';
+const PAGE_VER = '2026-12-02 v19';
 const BLE_NAME = 'ESP-OBD';
 const BLE_SVC = '251bd19c-5681-4e39-a7d2-a72479e263ed';
 const BLE_TX  = '9e4e5595-8349-4640-8bad-6d1fff01095c';   // box -> phone
@@ -894,7 +1371,7 @@ async function btInit() {
 
 setInterval(() => {
   const tab = document.querySelector('.tab.on').id;
-  if (tab === 'tab-gauges') renderPanel(gauges, gaugeVals(), true);
+  if (tab === 'tab-gauges' && theme === 'lcd') renderPanel(gauges, gaugeVals(), true);
   if (tab === 'tab-g') renderPanel(gpanel, gVals(), true);
   drawStrip();
   updateLogUi();
@@ -1450,6 +1927,22 @@ document.querySelectorAll('details.sec').forEach(d => {
 /* ================= start ================= */
 window.addEventListener('resize', () => { gauges.resize(); gpanel.resize(); });
 gauges.resize();
+setTheme(theme);
+requestAnimationFrame(tFrame);
+$('#themeSel').addEventListener('change', e => setTheme(e.target.value));
+// swipe sideways on the gauges to flip through the looks
+let swX = null, swY = 0;
+$('#tab-gauges').addEventListener('touchstart', e => {
+  if (e.touches.length === 1) { swX = e.touches[0].clientX; swY = e.touches[0].clientY; } else swX = null;
+}, { passive: true });
+$('#tab-gauges').addEventListener('touchend', e => {
+  if (swX == null) return;
+  const t = e.changedTouches[0], dx = t.clientX - swX, dy = t.clientY - swY;
+  swX = null;
+  if (Math.abs(dx) < 70 || Math.abs(dy) > 50) return;
+  const i = THEMES.indexOf(theme), n = THEMES.length;
+  setTheme(THEMES[(i + (dx < 0 ? 1 : n - 1)) % n], true);
+}, { passive: true });
 btInit();
 keepAwake();
 if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});

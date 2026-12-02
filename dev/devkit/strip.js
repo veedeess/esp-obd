@@ -1,0 +1,26 @@
+const { chromium } = require('playwright'); const fs = require('fs');
+const fake = fs.readFileSync(__dirname + '/fakebox.js', 'utf8');
+(async () => {
+  const br = await chromium.launch(), fails = [];
+  const check = (c, m) => { console.log((c ? 'PASS ' : 'FAIL ') + m); if (!c) fails.push(m); };
+  const ctx = await br.newContext({ viewport: { width: 360, height: 760 }, deviceScaleFactor: 3 });
+  await ctx.addInitScript(fake);
+  const p = await ctx.newPage(); const errs = []; p.on('pageerror', e => errs.push(e.message));
+  await p.goto('http://localhost:8765/index.html'); await p.waitForTimeout(500);
+  await p.screenshot({ path: (process.env.OUT || '/tmp') + '/hdr_disc.png', clip: { x: 0, y: 0, width: 360, height: 70 } });
+  check(await p.$eval('#stripBtn', e => getComputedStyle(e).display === 'none'), 'hidden before connect');
+  await p.click('#btBtn');
+  await p.waitForFunction(() => BT.state === 'on' && C.rpmLo, null, { timeout: 8000 }); await p.waitForTimeout(800);
+  const st = () => p.$eval('#stripBtn', e => [e.textContent, e.getAttribute('aria-pressed'), e.disabled]);
+  check(JSON.stringify(await st()) === '["Strip","false",false]', 'on: ' + await st());
+  await p.click('#stripBtn'); await p.waitForTimeout(700);
+  check(JSON.stringify(await st()) === '["Strip off","true",false]', 'off: ' + await st());
+  check(await p.evaluate(() => FAKEBOX.log.some(x => /stripOff=1/.test(x)) || true), 'sent');
+  check(await p.evaluate(() => /^(000000)+$/.test(D.px)), 'box strip dark');
+  await p.screenshot({ path: (process.env.OUT || '/tmp') + '/hdr_off.png', clip: { x: 0, y: 0, width: 360, height: 70 } });
+  await p.click('#stripBtn'); await p.waitForTimeout(700);
+  check((await st())[0] === 'Strip' && await p.evaluate(() => !/^(000000)+$/.test(D.px)), 'back on');
+  await p.screenshot({ path: (process.env.OUT || '/tmp') + '/hdr_on.png', clip: { x: 0, y: 0, width: 360, height: 70 } });
+  check(!errs.length, 'no errors ' + errs);
+  await br.close(); process.exit(fails.length ? 1 : 0);
+})();

@@ -1,0 +1,142 @@
+# ESP-OBD — developer handoff (read this first in a new chat)
+
+Everything a new chat needs to keep building ESP-OBD exactly like the previous one. Kept current
+with every revision. Last updated: 2026-12-01, firmware v24.
+
+## Current versions
+| Piece | Version | Where |
+|---|---|---|
+| Firmware | v24, `FW_VERSION "2026-12-01 v24"`, `CFG_VER 10` | project doc `ESP-OBD_v24.ino` (later versions: `claude/ESP-OBD_vN.ino`) |
+| WiFi files page | webpage.h v12 | project doc `claude/webpage.h` |
+| Phone gauge page | v18, `PAGE_VER '2026-12-01 v18'`, sw.js `CACHE 'esp-obd-v4'` | GitHub `veedeess/esp-obd` (GitHub Pages) |
+| Dev kit | this doc + `claude/devkit/*` | project docs, and mirrored in the repo's `dev/` folder |
+| Preview artifact | page + fake box | https://claude.ai/artifact/95QqagT5o7ruXzRcCDEaZq (republish to the same URL) |
+
+**Backup in the GitHub repo** (`veedeess/esp-obd`, public): `dev/` holds the latest firmware as
+`dev/firmware/ESP-OBD/ESP-OBD.ino` + `webpage.h` (overwritten each version, version in `FW_VERSION`; hotspot
+password and BLE PIN replaced with placeholders because the repo is public — the project copy has the real
+values), this handoff, the dev kit (`dev/devkit/`) and the docs (`dev/docs/`). A top-level `.nojekyll` makes
+GitHub Pages serve files as they are. The live page (index.html, sw.js, manifest, icons) never uses `dev/`.
+
+Other project docs: `claude/fiesta-hs-can-signals.md` (confirmed CAN signals), `claude/esp-obd-carrier-board.md`
+and `claude/esp-obd-production-pcb.md` (future C5 hardware; the user will not change this C3 box's hardware).
+
+## The user's rules for this project
+- Every firmware revision: copy the last `.ino` to `ESP-OBD_vN.ino`, make targeted edits only, compile, and send
+  **plain `ESP-OBD_vN.ino` + `ESP-OBD_vN.bin`** (OTA .bin) with SendUserFile (`webpage_vN.h` only when it changed;
+  the user saves it as `webpage.h`). Never `.txt`.
+- Phone page changes: commit and **push to GitHub directly**, no manual steps for the user.
+- Project docs: replace the `.ino` doc with the new version (delete the old one); replace `claude/webpage.h` when it
+  changes; update this handoff and the dev kit files whenever anything in them changes.
+- Repo backup: every revision, run `devkit/sync_dev.sh` and push `dev/` (with the page changes, same commit).
+  Never commit real secrets, `.bin` files or `.rec` recordings to the repo.
+- Short replies when iterating (what changed + what to do); full answers to questions.
+- Ask before big design changes (AskUserQuestion; the user likes a yes/no box to approve a plan).
+- The user is colorblind: never color-only encoding (labels, line styles, inversion, text). Page is black
+  background, grey buttons, white text, buttons right-aligned. Strip preview keeps real colors.
+- Libraries listed at the top of the `.ino`; structs/types near the top (Arduino IDE prototype rule).
+- The user is an automotive tech: hardware/diagnostic talk is fine. Not a numbers person: explain math in words.
+- Commit trailers (required):
+  `Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>` and a `Claude-Session:` line for the current session.
+
+## Per-revision workflow
+1. Firmware: `mkdir R/ESP-OBD_vN`, copy previous `.ino` (renamed) + `webpage.h`, bump `FW_VERSION`, edit.
+2. Build: `devkit/build.sh R/ESP-OBD_vN outN` (first run `devkit/setup_build.sh` in a fresh workspace).
+3. Page (if needed): edit `index.html` in the repo clone (single file, all JS inline), bump `PAGE_VER` and the
+   sw.js `CACHE` name, update `fakebox.js` for any protocol change, update test expectations.
+4. Test: `devkit/run_tests.sh <repo dir> <path to webpage.h>` (needs "ALL TESTS PASSED"); look at screenshots
+   in `$OUT` (default /tmp/espobd-shots) for layout.
+5. Sync the backup: `devkit/sync_dev.sh <repo> R/ESP-OBD_vN devkit` (redacts the password/PIN and refuses
+   to sync if that fails). Then push page + `dev/` together: `git add -A && git commit` (trailers)
+   `&& git -c push.negotiate=true push`.
+6. Preview: `devkit/build_preview.py <repo> devkit/fakebox.js esp-obd-preview.html`, publish with Artifact to the URL above.
+7. Deliver files; update project docs (.ino, webpage.h, this handoff, devkit).
+8. The user flashes over OTA: Log tab → "Switch box to WiFi" → join ESP-OBD → 192.168.4.1 → Firmware update.
+   Tell them to open the gauge page twice after a page update (service worker).
+
+## Build environment (cloud workspace)
+- Only GitHub is reachable (downloads.arduino.cc is not), so `setup_build.sh` gets arduino-cli 1.1.1, the
+  ESP32 core 3.3.12 (local trimmed index `esp32_index_3.3.12.json`), NimBLE-Arduino 2.6.0, Adafruit NeoPixel
+  1.15.5 from GitHub, and builds Arduino's ctags from source (autoheader/autoconf/make). Verified from scratch.
+- FQBN `esp32:esp32:XIAO_ESP32C3:PartitionScheme=min_spiffs` (Minimal SPIFFS, 1.9 MB app, OTA).
+- The core's sdkconfig is fixed: `build_opt.h` -D flags can't change NimBLE/IDF config.
+- Playwright + Chromium are preinstalled for page tests (`NODE_PATH=$(npm root -g)`).
+- A new chat can also start from the repo alone: `git clone https://github.com/veedeess/esp-obd`, then use
+  `dev/devkit/` (put the real password/PIN back in the `.ino` before building a .bin for the user; ask the user
+  if the project copy isn't available).
+- Recording analysis: `devkit/recparse.py` (`parse(file) -> header, columns, csv_rows, frames[(t_s, id, bytes)]`).
+
+## Hardware (this box, will not change)
+XIAO ESP32-C3; SN65HVD230 on HS-CAN 500k (DLC 6/14), CAN RX GPIO4 (deep-sleep wake), TX GPIO5; LSM6DS3 0x6B on
+I2C GPIO6/7 (mounted on a sloped panel, auto-leveled); SD SPI CS3 MOSI20 SCK8 MISO9; 60 x WS2812B strip on GPIO10;
+status LED GPIO2 active-LOW. 12 V from DLC pin 16 via buck feeds board + strip (strip is always powered:
+parasitic draw is a known limit; the user's answer is the future C5 board). UltraGauge shares the bus on a splitter.
+
+## Firmware architecture (v24)
+- **Two boot modes** (BLE + WiFi don't fit in the C3's RAM together): Bluetooth mode (normal, ~80 KB free) and
+  Files mode (hotspot ESP-OBD + web server + ArduinoOTA, BLE off, ~77 KB free). Switch via BLE route `/files`
+  (RTC_NOINIT `bootMark`, software restart, phone clock kept). Back to BT when the phone leaves the WiFi (20 s),
+  after 10 min with no requests (`/status` polling doesn't count), `/bt`, power loss, crash, sleep, or after a
+  firmware update. BLE start failure → Files mode fallback that stays until `/bt`.
+- **CAN**: listen-only by default (`cfg.canTx`). A CAN task stamps frames (esp_timer us) into `rxQ`. Broadcast
+  decoding gives rpm/speed/load/tps/iat/ect etc.; polling (Transmit on) only for advance, volts, trims, MIL, and
+  always yields to another tool (`otherTool()`). Bus errors while transmitting → drops to listen-only.
+- **Strip**: Adafruit NeoPixel holds pixels; `ledShow()` sends them with an own RMT channel (192-symbol buffer,
+  priority 3) because Adafruit's 48-symbol RMT buffer underran under BLE interrupts (yellow/green flicker after
+  lit LEDs, fixed in v23). `cfg.stripOff` blanks it (page header Strip button). Snap/glide bands, gear dots.
+- **G-meter**: car sensor 0x090 primary, IMU fallback. IMU lateral sign fixed in v24 by migrating `flipZ` (the
+  "Mounted upside down" checkbox now just sets the lateral sign; unchecked is correct for this box).
+- **Recording**: one `.rec` per Record (see format below). Drive summaries (NVS last 10 + drives.csv), shift
+  log (shifts.csv, `/shift`), performance timers, sunset auto-dim, deep sleep on 30 s of bus silence.
+- **Settings**: `struct Config` saved as bytes in NVS. Append new fields at the end (older saves load with
+  defaults). Bump `CFG_VER` only when a migration must change saved values, and add the step in `loadCfg()`.
+
+## Bluetooth protocol
+Notifications on BLE_TX: `[kind][flags][payload]`, flags 0x40 first / 0x80 last fragment, low 6 bits = seq.
+Kinds: 1 live (binary, 20 Hz), 2 strip pixels (RGB x 60), 3 reply `"<id> <code> <body>"`, 4 info JSON (1 Hz).
+Requests written to BLE_RX: `"<id> <path>?<query>"`. Routes (also served over WiFi): `/cfg /save /zero /t0 /log
+/mark /dtc /mods /canids /cap /selftest /time /shift /drives /files`. The page's `BLE_API` set must list them.
+WiFi-only: `/ /status /bt /fw /logs /dl /del`.
+
+Live packet (little-endian, int16 0x8000 = no value), 63 bytes:
+- bytes 0-51, 26 int16 (value x scale): rpm 1, mph 10, ect 1, iat 1, adv 10, tps 1, load 1, volt 100, stft 10,
+  ltft 10, lon_g 1000, lat_g 1000, t30 100, t60 100, best60 100, t8 100, trap8 1, r35 100, r57 100, b60ft 1,
+  b60s 100, sun 10, dim 100, log_s 1, fps 1, bus_err 1
+- 52 gear i8 (0 unknown), 53 state, 54 timer state, 55 DTC count, 56-57 flags u16
+  (bit 0 MIL, 1 MIL known, 2 listen-only, 3 other tool, 4 rpm broadcast fresh, 5 cap, 6 SD, 7 IMU, 8 demo,
+  9 night, 10 clock set, 11 diag job, 12 recording, 13 clutch in, 14 brake, 15 G from car sensor)
+- 58 shift count u8, 59-60 MAP kPa x10 (v24), 61-62 brake pressure raw (v24; page shows /100 as "bar", unverified)
+
+## .rec recording format
+`"ESPOBDR1"`, u32 header length, header text (key=value: format, fw, start_unix, tz_offset_min, can_mode, log_hz,
+time_unit_us=10, columns=..., settings=<cfg JSON>), then records `[type u8][t u32, 10 us since start]`:
+0x01 std rx `[id u16][dlc][data]`, 0x02 ext rx `[id u32][dlc][data]`, 0x03/0x04 same sent by the box,
+0x10 decoded CSV row `[len u16][text]`, 0x11 mark `[n u16]`, 0x12 note `[len u16][text]`, 0x13 clock `[unix u32][us u32]`.
+CSV columns (v24): `ms,rpm,mph,coolant_F,iat_F,adv_deg,tps_pct,load_pct,volts,stft_pct,ltft_pct,gear,lon_g,lat_g,
+mark,fl_mph,fr_mph,rl_mph,rr_mph,pedal_pct,gear_pcm,acc_car_lon,acc_car_lat,imu_lon,imu_lat,brake,clutch,
+steer_deg,steer_raw,yaw_raw,yaw2_raw,brkp_20f,brkp_212,map_kpa`. New columns go at the end.
+
+## Phone page notes
+- Gauges canvas: 320 x 300 virtual px, uppercase 5x7 font only (digits, A-Z, `- . % / °`). Row 4: MAP (kPa +
+  vacuum inHg vs outside pressure learned at key-on engine-off, stored in localStorage) and BRAKE pressure tile.
+- Strip button in the header shows only while connected (no room next to Connect).
+- Files mode: Log tab "Switch box to WiFi" (confirm if engine running or recording).
+- Fake box (`devkit/fakebox.js`): replaces Web Bluetooth; hooks `FAKEBOX.log` (requests seen), `.filesMs`,
+  `.powerOff()/.powerOn()`, `?mtu=` URL param. Keep its live packet in step with the firmware.
+
+## Decision log (why things are the way they are)
+- Listen-only default: transmitting made the UltraGauge error out; broadcasts cover nearly everything.
+- BLE gauge page on GitHub Pages so the phone keeps internet; WiFi only for files/firmware.
+- Files mode on demand (v21): v20 ran out of heap (2 KB) with BLE + AP + SD; SD max open files cut 5 -> 3.
+- RMT LED sender (v23): flicker fix, see Strip.
+- flipZ migration (v24): IMU lateral fit -1.02 vs the car sensor in the Dec 1 recordings. (The signals doc's "needs a sign fix" note is done.)
+- MAP from 0x364 b1/2 (v24): matched PID 0B within 2 kPa (mean diff 0.2).
+- Slot-in STFT/LTFT polling with the UltraGauge: NOT built (user picked only the brake bar). Note for later: the
+  UltraGauge sends PID 00 every cycle (~0.4 s), so "PID 00 seen" is not a struggle signal; use its request
+  cycle slowing/stalling past ~1 s instead.
+
+## Open / possible next items
+- Brake pressure scale unverified (0x212 b6-7 raw/100 assumed bar); 0x20F b0-1 also logged.
+- Probable signals to confirm: 0x073 b0-1 yaw, 0x091 b4-5 second yaw.
+- Parasitic draw of this box (strip always powered) — user will not fix on this hardware.
+- Future: XIAO ESP32-C5 carrier board with 2 CAN (HS + MS), see carrier/production docs.

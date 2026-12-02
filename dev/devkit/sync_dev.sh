@@ -1,0 +1,20 @@
+#!/bin/bash
+# Copies the current firmware + dev kit into the page repo's dev/ folder (public!), with the hotspot
+# password and Bluetooth PIN replaced by placeholders. Commit and push it together with page changes.
+#   usage: sync_dev.sh <repo dir> <sketch dir with ESP-OBD_vN.ino + webpage.h> <devkit dir>
+set -e
+REPO=$1; SK=$2; KIT=$3
+INO=$(ls "$SK"/ESP-OBD_v*.ino | head -1)
+D="$REPO/dev"; mkdir -p "$D/firmware/ESP-OBD" "$D/devkit" "$D/docs"
+sed -E 's|^#define AP_PASS .*|#define AP_PASS   "your-password"  // WPA2, 8+ characters: set your own (public copy)|;
+        s|^#define BLE_PIN .*|#define BLE_PIN   000000           // 6-digit Bluetooth pairing PIN: set your own (public copy)|' \
+  "$INO" > "$D/firmware/ESP-OBD/ESP-OBD.ino"
+grep -q 'your-password' "$D/firmware/ESP-OBD/ESP-OBD.ino" && grep -q 'BLE_PIN   000000' "$D/firmware/ESP-OBD/ESP-OBD.ino" \
+  || { echo "REDACTION FAILED, not syncing"; rm -f "$D/firmware/ESP-OBD/ESP-OBD.ino"; exit 1; }
+cp "$SK/webpage.h" "$D/firmware/ESP-OBD/"
+cp "$KIT/HANDOFF.md" "$D/HANDOFF.md"; cp "$KIT/README_dev.md" "$D/README.md"
+for f in setup_build.sh build.sh esp32_index_3.3.12.json run_tests.sh e2e.js files.js strip.js gauges.js wifipage.js \
+         fakebox.js build_preview.py extract_wifi.py recparse.py sync_dev.sh README_dev.md; do cp "$KIT/$f" "$D/devkit/"; done
+cp "$KIT"/docs/*.md "$D/docs/"
+touch "$REPO/.nojekyll"
+echo "dev/ synced from $(basename "$INO")"

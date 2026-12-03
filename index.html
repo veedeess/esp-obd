@@ -20,11 +20,10 @@
     font: 14px/1.4 ui-monospace, "SF Mono", Menlo, Consolas, "Liberation Mono", monospace; }
   body { padding: env(safe-area-inset-top, 0px) 0 calc(58px + env(safe-area-inset-bottom, 0px)); }
   header { position: sticky; top: env(safe-area-inset-top, 0px); z-index: 5; background: var(--page);
-    display: flex; align-items: center; gap: 8px; padding: 6px 6px 4px; }
+    display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 6px 8px; padding: 6px 6px 4px; }
   body::before { content: ""; position: fixed; inset: 0 0 auto; height: env(safe-area-inset-top, 0px);
     background: var(--page); z-index: 10; }
-  #stat { flex: 1; min-width: 0; font-size: 12px; color: var(--muted);
-    white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  #stat { order: 9; flex: 1 1 100%; min-width: 0; font-size: 12px; color: var(--muted); }   /* own line, wraps, never cut off */
   #stat .lamp { display: inline-block; width: 8px; height: 8px; margin-right: 6px; background: #8a2c2c; }
   #stat .lamp.ok { background: #3f8f3f; }
   #stat b { color: var(--text); font-weight: normal; }
@@ -63,7 +62,17 @@
   .row select { padding: 8px; }
   .ratios { display: grid; grid-template-columns: repeat(5, 1fr); gap: 6px; margin: 8px 0; }
   .ratios input { width: 100%; padding: 8px 4px; text-align: center; }
-  .hint { color: var(--muted); font-size: 12px; margin: 6px 0; }
+  .hint, .help { color: var(--muted); font-size: 12px; margin: 6px 0; }
+  .help p { margin: 0 0 6px; }
+  .help[hidden] { display: none; }
+  .qbtn { min-height: 0; width: 30px; height: 30px; padding: 0; border-radius: 50%; flex: none; font-size: 14px;
+    color: var(--muted); vertical-align: middle; margin-left: 6px; }
+  .qbtn[aria-expanded="true"] { background: var(--on); color: var(--on-text); }
+  h3.sub { display: flex; align-items: center; font-size: 13px; font-weight: normal; color: var(--muted);
+    margin: 16px 0 4px; padding-top: 8px; border-top: 1px solid var(--rule); }
+  h2.qh { display: flex; align-items: center; }
+  .frow { display: flex; align-items: center; gap: 8px; padding: 6px 0; border-bottom: 1px solid var(--rule); }
+  .frow .fn { flex: 1; min-width: 0; overflow-wrap: anywhere; font-size: 13px; }
   #toast { position: fixed; left: 50%; bottom: calc(66px + env(safe-area-inset-bottom, 0px));
     transform: translateX(-50%); background: var(--on); color: var(--on-text);
     padding: 6px 14px; display: none; z-index: 20; max-width: 90vw; }
@@ -99,7 +108,7 @@
   ol.steps { margin: 6px 0; padding-left: 22px; font-size: 13px; }
   ol.steps li { margin: 4px 0; }
   #btBtn[hidden] { display: none; }
-  #btBtn:not([hidden]) ~ #stripBtn { display: none; }   /* only room for it once connected */
+  #btBtn:not([hidden]) ~ #stripBtn { display: none; }   /* one button slot: Connect until connected, then Strip */
   #shiftSec { margin-top: 10px; }
   h3.trH { font-size: 12px; font-weight: normal; color: var(--muted); text-transform: uppercase; letter-spacing: 0.06em; margin: 14px 0 2px; }
   details.trD { border-top: 1px solid var(--rule); padding: 8px 0; }
@@ -141,17 +150,18 @@
     <canvas id="tcv" aria-label="Gauges" hidden></canvas>
     <div class="bar" id="tcBar" hidden><span class="grow" id="tcTxt">Traction control</span>
       <button type="button" id="tcBtn">Turn TC off</button></div>
-    <p class="hint" id="txHint" hidden>Listen-only: advance and volts need Transmit on (Log tab). Everything else comes from the car's own broadcasts.</p>
+    <p class="hint" id="txHint" hidden>Listen-only: advance and volts need Transmit on (Setup, Car connection). Everything else comes from the car's own broadcasts.</p>
   </div>
 
   <div class="tab" id="tab-g">
     <canvas id="glcd" aria-label="G-meter and performance times"></canvas>
     <div class="bar">
       <span class="grow" id="tmState">0-60: stop fully to arm</span>
+      <button type="button" class="qbtn" data-q="hTimes" aria-label="Explain">?</button>
       <button type="button" id="resetPeaks">Reset peaks</button>
       <button type="button" id="clearBest">Clear times</button>
     </div>
-    <p class="hint">Launch times start from a full stop. Roll-ons time any climb through 30-50 or 50-70. 60-0 counts a real stop from 60 or more.</p>
+    <p class="help" id="hTimes" hidden>Launch times start from a full stop. Roll-ons time any climb through 30-50 or 50-70. 60-0 counts a real stop from 60 or more.</p>
     <section id="shiftSec">
       <h2 id="shTitle">Last shift</h2>
       <p class="hint" id="shInfo">No shift yet. Every clutch-in while moving is recorded, and saved to shifts.csv on the card.</p>
@@ -171,119 +181,108 @@
     </section>
   </div>
 
-  <div class="tab" id="tab-codes">
-    <section>
-      <h2>Check engine</h2>
-      <div class="bar"><span class="grow" id="milInfo">Waiting for the ECU</span></div>
-      <div class="bar">
-        <button type="button" id="readDtc">Read codes</button>
-        <button type="button" id="clearDtc">Clear codes</button>
-      </div>
-      <div id="dtcOut"></div>
-      <p class="hint">Engine computer codes, the same ones a generic OBD scan tool reads. Clearing needs key on, engine off, and also resets the readiness monitors.</p>
-    </section>
-    <section>
-      <h2>Modules</h2>
-      <div class="bar"><span class="grow" id="modInfo">Not scanned yet</span>
-        <button type="button" id="scanMods">Scan</button>
-        <button type="button" id="readAll">Read all codes</button></div>
-      <div id="mods"></div>
-      <p class="hint">Scan asks every address on the high-speed bus who's there, then reads each module's part number. Run it once, key on and parked; the list is remembered. Names are Ford's usual addresses, so trust the part number. Codes show Ford's failure-type byte, like FORScan.</p>
-    </section>
-  </div>
-
-  <div class="tab" id="tab-log">
-    <div id="logList">
-      <section>
-        <h2>Recording</h2>
-        <div class="bar"><span class="grow" id="recInfo">Not recording</span>
-          <button type="button" id="markBtn" disabled>Mark</button>
-          <button type="button" id="logStart">Record</button></div>
-        <label class="row"><span>Decoded rows per second</span>
-          <select data-k="logHz"><option value="5">5</option><option value="10">10</option><option value="20">20</option></select></label>
-        <p class="hint">Record saves everything to one .rec file on the card: the decoded values and every raw CAN frame, on one clock. It's for analysis sessions; day-to-day stats are on the Trips tab. Mark drops a numbered flag so you can find "that shift" or "that noise" later. A recording runs until you tap Stop, or until the box goes to sleep. About 1.6 MB a minute.</p>
-      </section>
-      <section>
-        <h2>Saved files &amp; firmware</h2>
-        <p class="hint">Downloading, splitting and deleting recordings, and updating the firmware, happen over the box's own WiFi. The box runs Bluetooth or WiFi, not both, so it restarts into WiFi for this. Do it parked: it ends the current drive and any recording.</p>
-        <div class="bar"><span class="grow" id="wifiInfo"></span>
-          <button type="button" id="filesBtn">Switch box to WiFi</button></div>
-        <ol class="steps">
-          <li>Tap Switch box to WiFi. Bluetooth drops while the box restarts.</li>
-          <li>Join the WiFi network <b id="wSsid">ESP-OBD</b> with the hotspot password. If the phone says it has no internet, choose to stay connected.</li>
-          <li>Tap Open. The files page opens in Chrome.</li>
-          <li>When you're done, tap Back to Bluetooth on that page, or just leave the WiFi. The box also goes back after 10 minutes without use. This page reconnects by itself.</li>
-        </ol>
-        <div class="bar"><a class="btn" href="http://192.168.4.1/" target="_blank" rel="noopener">Open 192.168.4.1</a></div>
-      </section>
-      <section>
-        <h2>CAN bus</h2>
-        <div class="bar"><span class="grow" id="busInfo">Listening</span></div>
-        <div class="bar"><span class="grow" id="busHealth"></span></div>
-        <label class="row"><span>Transmit on the bus</span><input type="checkbox" id="canTx"></label>
-        <p class="hint">Off is listen-only: the box never answers or sends, so it can't affect the car at all. It still shows anything another tool asks the PCM for, like the UltraGauge on a splitter. Needed on for ignition advance, volts, fuel trims, codes and the module scan. RPM, speed, throttle, load and temperatures come from the car's broadcasts either way. It switches itself off if it sees bus errors.</p>
-        <div class="bar"><span class="grow" id="stInfo">Wiring self-test: bench only, unplugged from the car</span>
-          <button type="button" id="selfTest">Run self-test</button></div>
-        <p class="hint">Bright bytes changed in the last second. Rev it, brake, or flip a switch and watch which ones move. Every recording also saves all raw frames.</p>
-        <div id="ids"></div>
-      </section>
-    </div>
-  </div>
-
   <div class="tab" id="tab-trips">
     <section>
       <h2>This drive</h2>
       <div id="trCur"><p class="hint">Connect to see the current drive.</p></div>
     </section>
     <section>
-      <h2>Recent drives</h2>
+      <h2 class="qh">Recent drives <button type="button" class="qbtn" data-q="hDrives" aria-label="Explain">?</button></h2>
+      <p class="help" id="hDrives" hidden>A drive runs from engine start until the engine has been off for 2 minutes (or the box sleeps). Drives under 30 s of engine running aren't kept. The last 10 are kept on the box, and every drive is added to drives.csv on the card.</p>
+      <p class="hint" id="trLast" hidden></p>
       <div id="trList"></div>
-      <p class="hint">A drive runs from engine start until the engine has been off for 2 minutes (or the box sleeps). The last 10 are kept on the box, and every drive is added to drives.csv on the card.</p>
     </section>
   </div>
 
   <div class="tab" id="tab-setup">
-    <details class="sec" data-sec="look">
-      <summary>Gauge look</summary>
-      <label class="row"><span>Gauges tab style</span>
-        <select id="themeSel"><option value="lcd">8-bit</option><option value="analog">Analog</option><option value="vfd">Retro VFD</option></select></label>
-      <p class="hint">Or swipe left or right on the gauges. Saved on this phone only. Analog: needle dials, a white marker at your shift point, and the gear window turns white when you reach it. Retro VFD: an 80s glowing dash with a bar-graph tach that holds its peak for a moment. Both light the word SHIFT, and the warning lamps are words, so nothing depends on color alone.</p>
+    <details class="sec" data-sec="rec">
+      <summary>Recording</summary>
+      <div class="bar"><span class="grow" id="recInfo">Not recording</span>
+        <button type="button" class="qbtn" data-q="hRec" aria-label="Explain">?</button>
+        <button type="button" id="markBtn" disabled>Mark</button>
+        <button type="button" id="logStart">Record</button></div>
+      <p class="help" id="hRec" hidden>Record saves everything to one .rec file on the card: the decoded values and every raw CAN frame, on one clock. It's for analysis sessions; day-to-day stats are on the Drives tab. Mark drops a numbered flag so you can find "that shift" or "that noise" later. A recording runs until you tap Stop, or until the box goes to sleep. About 1.6 MB a minute.</p>
+      <label class="row"><span>Decoded rows per second</span>
+        <select data-k="logHz"><option value="5">5</option><option value="10">10</option><option value="20">20</option></select></label>
     </details>
 
-    <details class="sec" data-sec="shift">
-      <summary>Shift light</summary>
+    <details class="sec" data-sec="files">
+      <summary>Files &amp; firmware</summary>
+      <h3 class="sub">On the card <button type="button" class="qbtn" data-q="hFiles" aria-label="Explain">?</button></h3>
+      <p class="help" id="hFiles" hidden>Save downloads a file straight over Bluetooth into the phone's Downloads (box firmware v28 or later). Keep this page open until it finishes; if the link drops it picks up where it left off. A recording in progress downloads up to now. Delete removes the file from the card.</p>
+      <div class="bar"><span class="grow" id="fileInfo">Connect to see the files</span>
+        <button type="button" id="fileRefresh">Refresh</button></div>
+      <div class="bar" id="dlBar" hidden><span class="grow" id="dlInfo"></span>
+        <button type="button" id="dlStop">Cancel</button></div>
+      <div id="fileList"></div>
+      <h3 class="sub">Firmware update (WiFi) <button type="button" class="qbtn" data-q="hWifi" aria-label="Explain">?</button></h3>
+      <div class="help" id="hWifi" hidden>
+        <p>Firmware updates happen over the box's own WiFi. The box runs Bluetooth or WiFi, not both, so it restarts into WiFi for this. Do it parked: it ends the current drive and any recording.</p>
+        <ol class="steps">
+          <li>Tap Switch box to WiFi. Bluetooth drops while the box restarts, and the button changes to Go to 192.168.4.1.</li>
+          <li>Join the WiFi network <b id="wSsid">ESP-OBD</b> with the hotspot password. If the phone says it has no internet, choose to stay connected.</li>
+          <li>Tap Go to 192.168.4.1. The box's page opens in Chrome.</li>
+          <li>When you're done, tap Back to Bluetooth on that page, or just leave the WiFi. The box also goes back after 10 minutes without use. This page reconnects by itself.</li>
+        </ol>
+      </div>
+      <div class="bar"><span class="grow" id="wifiInfo"></span>
+        <button type="button" id="filesBtn">Switch box to WiFi</button></div>
+    </details>
+
+    <details class="sec" data-sec="car">
+      <summary>Car connection</summary>
+      <label class="row"><span>Transmit on the bus <button type="button" class="qbtn" data-q="hTx" aria-label="Explain">?</button></span><input type="checkbox" id="canTx"></label>
+      <p class="help" id="hTx" hidden>Off is listen-only: the box never answers or sends, so it can't affect the car at all. It still shows anything another tool asks the PCM for, like the UltraGauge on a splitter. Needed on for ignition advance, volts, fuel trims, codes, the module scan and the TC button. RPM, speed, throttle, load and temperatures come from the car's broadcasts either way. It switches itself off if it sees bus errors.</p>
+      <div class="bar"><span class="grow" id="busInfo">Listening</span></div>
+      <div class="bar"><span class="grow" id="busHealth"></span></div>
+      <div class="bar"><span class="grow" id="stInfo">Wiring self-test: bench only, unplugged from the car</span>
+        <button type="button" id="selfTest">Run self-test</button></div>
+      <h3 class="sub">Live CAN IDs <button type="button" class="qbtn" data-q="hIds" aria-label="Explain">?</button></h3>
+      <p class="help" id="hIds" hidden>Bright bytes changed in the last second. Rev it, brake, or flip a switch and watch which ones move. Every recording also saves all raw frames.</p>
+      <div id="ids"></div>
+    </details>
+
+    <details class="sec" data-sec="look">
+      <summary>Gauge look &amp; shift light</summary>
+      <h3 class="sub">Gauge look <button type="button" class="qbtn" data-q="hLook" aria-label="Explain">?</button></h3>
+      <p class="help" id="hLook" hidden>Or swipe left or right on the gauges. Saved on this phone only. Analog: needle dials, a white marker at your shift point, and the gear window turns white when you reach it. Retro VFD: an 80s glowing dash with a bar-graph tach that holds its peak for a moment. Both light the word SHIFT, and the warning lamps are words, so nothing depends on color alone.</p>
+      <label class="row"><span>Gauges tab style</span>
+        <select id="themeSel"><option value="lcd">8-bit</option><option value="analog">Analog</option><option value="vfd">Retro VFD</option></select></label>
+      <h3 class="sub">Shift light</h3>
       <label class="row"><span>Sweep starts at (rpm)</span><input type="number" data-k="rpmLo" step="100" inputmode="numeric"></label>
       <label class="row"><span>Sweep ends at (rpm)</span><input type="number" data-k="rpmHi" step="100" inputmode="numeric"></label>
       <label class="row"><span>Shift point (rpm)</span><input type="number" data-k="shift" step="50" inputmode="numeric"></label>
       <label class="row"><span>Flash strip at shift point</span><input type="checkbox" data-k="flash"></label>
       <label class="row"><span>Gear dots</span>
         <select data-k="dots"><option value="0">Off</option><option value="1">All gears</option><option value="2">One up, one down</option></select></label>
-      <label class="row"><span>Movement</span>
+      <label class="row"><span>Movement <button type="button" class="qbtn" data-q="hMotion" aria-label="Explain">?</button></span>
         <select data-k="motion"><option value="0">Snap (steady)</option><option value="1">Glide (smooth)</option></select></label>
+      <p class="help" id="hMotion" hidden>Snap lights whole LEDs and only steps once the reading is most of an LED past, so it can't flicker on a boundary. Glide slides smoothly between LEDs.</p>
       <label class="row"><span>Tach width (LEDs)</span><select data-k="tachW"><option value="1">1</option><option value="2">2</option><option value="3">3</option><option value="4">4</option><option value="5">5</option></select></label>
       <label class="row"><span>Gear dot width (LEDs)</span><select data-k="gearW"><option value="1">1</option><option value="2">2</option><option value="3">3</option><option value="4">4</option><option value="5">5</option></select></label>
-      <label class="row"><span>Colors</span>
+      <label class="row"><span>Colors <button type="button" class="qbtn" data-q="hColors" aria-label="Explain">?</button></span>
         <select data-k="colors"><option value="0">Per gear (mixed)</option><option value="1">Tach + gear color</option></select></label>
+      <p class="help" id="hColors" hidden>Per gear: 1st red through 5th blue with a white tach, and overlaps mix. Tach + gear color: your two colors, with the tach drawn over the dots.</p>
       <label class="row"><span>Tach color</span><input type="color" data-k="tachCol"></label>
       <label class="row"><span>Gear dot color</span><input type="color" data-k="gearCol"></label>
-      <p class="hint">Snap lights whole LEDs and only steps once the reading is most of an LED past, so it can't flicker on a boundary. Glide slides smoothly between LEDs. Per gear: 1st red through 5th blue with a white tach, and overlaps mix. Tach + gear color: your two colors, with the tach drawn over the dots.</p>
       <label class="row"><span>Strip wired right to left</span><input type="checkbox" data-k="flip"></label>
       <label class="row"><span>Day brightness</span><input type="range" data-k="bri" min="1" max="255"></label>
       <label class="row"><span>Night brightness</span><input type="range" data-k="briNight" min="1" max="255"></label>
-      <label class="row"><span>Auto dim</span>
+      <label class="row"><span>Auto dim <button type="button" class="qbtn" data-q="hDim" aria-label="Explain">?</button></span>
         <select data-k="autoDim"><option value="0">Off</option><option value="1">Sunset</option></select></label>
+      <p class="help" id="hDim" hidden>Fades from day to night brightness between sunset and dusk, about 30 minutes, and back at dawn. A rough location is fine. Michigan is west of Greenwich, so its longitude is negative. The Night button overrides it.</p>
       <label class="row"><span>Latitude</span><input type="number" data-k="lat" step="0.01" inputmode="decimal"></label>
       <label class="row"><span>Longitude</span><input type="number" data-k="lon" step="0.01" inputmode="decimal"></label>
       <div class="bar"><span class="grow" id="dimInfo">Auto dim: waiting for the clock</span>
         <button type="button" id="geoBtn">Use phone location</button></div>
-      <p class="hint">Fades from day to night brightness between sunset and dusk, about 30 minutes, and back at dawn. A rough location is fine. Michigan is west of Greenwich, so its longitude is negative. The Night button overrides it.</p>
     </details>
 
-    <details class="sec" data-sec="gears">
-      <summary>Gears</summary>
-      <p class="hint">RPM per MPH in each gear. To learn one, hold a steady speed above 12 mph in that gear and tap Learn. Re-learn after a wheel or tire swap.</p>
+    <details class="sec" data-sec="carsetup">
+      <summary>Car setup</summary>
+      <h3 class="sub">Gears <button type="button" class="qbtn" data-q="hGears" aria-label="Explain">?</button></h3>
+      <p class="help" id="hGears" hidden>RPM per MPH in each gear. To learn one, hold a steady speed above 12 mph in that gear and tap Learn. Re-learn after a wheel or tire swap. Or fill all five from the gear ratios, final drive and tire size below.</p>
       <div id="gearRows"></div>
-      <p class="hint">Or fill from ratios, final drive, and tire size:</p>
+      <p class="hint">Fill from ratios, final drive, and tire size:</p>
       <div class="ratios">
         <input id="r1" value="3.85" inputmode="decimal" aria-label="1st ratio">
         <input id="r2" value="2.04" inputmode="decimal" aria-label="2nd ratio">
@@ -294,30 +293,45 @@
       <label class="row"><span>Final drive</span><input type="text" id="fd" value="4.07" inputmode="decimal"></label>
       <label class="row"><span>Tire size</span><input type="text" id="tire" value="185/60R15"></label>
       <div class="bar"><button type="button" id="calcBtn">Fill from ratios</button></div>
-    </details>
 
-    <details class="sec" data-sec="imu">
-      <summary>Motion sensor</summary>
-      <p class="hint">The G-meter uses the car's own acceleration sensor. The box's sensor only takes over if the car's signal drops out, and it levels itself every time the car sits still for 2 s with the engine running. The two settings below apply to the box's sensor only.</p>
+      <h3 class="sub">Motion sensor <button type="button" class="qbtn" data-q="hImu" aria-label="Explain">?</button></h3>
+      <p class="help" id="hImu" hidden>The G-meter uses the car's own acceleration sensor. The box's sensor only takes over if the car's signal drops out, and it levels itself every time the car sits still for 2 s with the engine running. The two settings below apply to the box's sensor only. Zero: park on level ground (engine running is fine); it zeroes the car's acceleration signal and levels the box's sensor.</p>
       <label class="row"><span>Axis pointing forward</span>
         <select data-k="fwd"><option value="0">+X</option><option value="1">−X</option><option value="2">+Y</option><option value="3">−Y</option></select></label>
       <label class="row"><span>Mounted upside down</span><input type="checkbox" data-k="flipZ"></label>
-      <div class="bar"><span class="grow">Park on level ground, then zero. Engine running is fine. Zeroes the car's acceleration signal and levels the box's sensor.</span>
+      <div class="bar"><span class="grow">Park on level ground, then zero.</span>
         <button type="button" id="zeroBtn">Zero sensor</button></div>
+
+      <h3 class="sub">Traction control <button type="button" class="qbtn" data-q="hTc" aria-label="Explain">?</button></h3>
+      <p class="help" id="hTc" hidden>Once per key cycle, 2 s after the engine starts, if TC is on the box asks for TC off the same way the radio's menu does. If you turn TC back on during the drive, it stays on. Needs Transmit on (Car connection). Leave this off until the TC button on the Gauges tab has worked in your car. Needs box firmware v27.</p>
+      <label class="row"><span>Turn TC off at every start</span><input type="checkbox" data-k="tcAuto"></label>
     </details>
 
-    <details class="sec" data-sec="tc">
-      <summary>Traction control</summary>
-      <label class="row"><span>Turn TC off at every start</span><input type="checkbox" data-k="tcAuto"></label>
-      <p class="hint">Once per key cycle, 2 s after the engine starts, if TC is on the box asks for TC off the same way the radio's menu does. If you turn TC back on during the drive, it stays on. Needs Transmit on (Log tab). Leave this off until the TC button on the Gauges tab has worked in your car. Needs box firmware v27.</p>
+    <details class="sec" data-sec="codes">
+      <summary><span>Check engine &amp; modules<span class="badge" id="celBadge2" hidden></span></span></summary>
+      <h3 class="sub">Check engine <button type="button" class="qbtn" data-q="hDtc" aria-label="Explain">?</button></h3>
+      <p class="help" id="hDtc" hidden>Engine computer codes, the same ones a generic OBD scan tool reads. Needs Transmit on. Clearing needs key on, engine off, and also resets the readiness monitors.</p>
+      <div class="bar"><span class="grow" id="milInfo">Waiting for the ECU</span></div>
+      <div class="bar">
+        <button type="button" id="readDtc">Read codes</button>
+        <button type="button" id="clearDtc">Clear codes</button>
+      </div>
+      <div id="dtcOut"></div>
+      <h3 class="sub">Modules <button type="button" class="qbtn" data-q="hMods" aria-label="Explain">?</button></h3>
+      <p class="help" id="hMods" hidden>Scan asks every address on the high-speed bus who's there, then reads each module's part number. Run it once, key on and parked; the list is remembered. Names are Ford's usual addresses, so trust the part number. Codes show Ford's failure-type byte, like FORScan.</p>
+      <div class="bar"><span class="grow" id="modInfo">Not scanned yet</span>
+        <button type="button" id="scanMods">Scan</button>
+        <button type="button" id="readAll">Read all codes</button></div>
+      <div id="mods"></div>
     </details>
 
     <details class="sec" data-sec="bench">
       <summary>Bench &amp; system</summary>
-      <label class="row"><span>Demo data</span><input type="checkbox" data-k="demo"></label>
-      <p class="hint">Fakes a drive so you can test the page and strip without the car. The car is ignored while it's on, and it turns off at every restart.</p>
-      <div class="bar"><button type="button" id="forgetBtn">Forget this box</button></div>
-      <p class="hint">Forget drops this page's permission to the box, so it stops auto-connecting. Pair again with Connect. To remove the pairing itself, use the phone's Bluetooth settings.</p>
+      <label class="row"><span>Demo data <button type="button" class="qbtn" data-q="hDemo" aria-label="Explain">?</button></span><input type="checkbox" data-k="demo"></label>
+      <p class="help" id="hDemo" hidden>Fakes a drive so you can test the page and strip without the car. The car is ignored while it's on, and it turns off at every restart.</p>
+      <div class="bar"><button type="button" class="qbtn" data-q="hForget" aria-label="Explain">?</button>
+        <button type="button" id="forgetBtn">Forget this box</button></div>
+      <p class="help" id="hForget" hidden>Forget drops this page's permission to the box, so it stops auto-connecting. Pair again with Connect. To remove the pairing itself, use the phone's Bluetooth settings.</p>
       <dl class="sys" id="sys"></dl>
     </details>
   </div>
@@ -326,10 +340,8 @@
 <nav>
   <button type="button" data-tab="gauges" aria-pressed="true">Gauges</button>
   <button type="button" data-tab="g" aria-pressed="false">G-meter</button>
-  <button type="button" data-tab="trips" aria-pressed="false">Trips</button>
-  <button type="button" data-tab="codes" aria-pressed="false">Codes<span class="badge" id="celBadge" hidden></span></button>
-  <button type="button" data-tab="log" aria-pressed="false">Log</button>
-  <button type="button" data-tab="setup" aria-pressed="false">Setup</button>
+  <button type="button" data-tab="trips" aria-pressed="false">Drives</button>
+  <button type="button" data-tab="setup" aria-pressed="false">Setup<span class="badge" id="celBadge" hidden></span></button>
 </nav>
 <div id="toast" role="status"></div>
 
@@ -1105,7 +1117,7 @@ function tcShow(j) {
   tcSeenN = j.tcN;
 }
 $('#tcBtn').addEventListener('click', async () => {
-  if (D.lo) { toast('Needs Transmit on (Log tab)'); return; }
+  if (D.lo) { toast('Needs Transmit on (Setup, Car connection)'); return; }
   const on = D.tc ? 0 : 1;
   try {
     const r = await fetch('/tc?set=' + on);
@@ -1157,12 +1169,12 @@ function statusLine() {
 // characteristic. Every notification is [kind][flags][payload], flags 0x40 first piece,
 // 0x80 last piece, low 6 bits a running piece number. Kinds: 1 live data, 2 strip pixels,
 // 3 reply "<id> <code> <body>", 4 box info JSON.
-const PAGE_VER = '2026-12-03 v20';
+const PAGE_VER = '2026-12-03 v21';
 const BLE_NAME = 'ESP-OBD';
 const BLE_SVC = '251bd19c-5681-4e39-a7d2-a72479e263ed';
 const BLE_TX  = '9e4e5595-8349-4640-8bad-6d1fff01095c';   // box -> phone
 const BLE_RX  = '27ea4118-58eb-4fab-bd3b-70998e5e898f';   // phone -> box
-const BLE_API = new Set(['/cfg', '/save', '/zero', '/t0', '/log', '/mark', '/dtc', '/mods', '/canids', '/cap', '/selftest', '/time', '/shift', '/drives', '/files', '/tc']);
+const BLE_API = new Set(['/cfg', '/save', '/zero', '/t0', '/log', '/mark', '/dtc', '/mods', '/canids', '/cap', '/selftest', '/time', '/shift', '/drives', '/files', '/tc', '/logs', '/del', '/get']);
 
 // state: idle | connecting | pairing | on
 const BT = { dev: null, tx: null, rx: null, state: 'idle', id: 0, wait: new Map(), bufs: {},
@@ -1299,6 +1311,8 @@ function btDeliver(kind, m) {
     if (!(code >= 200 && code <= 599)) code = 500;
     const body = t.slice(b + 1);
     w.res(new Response(body, { status: code, headers: { 'Content-Type': body[0] === '{' ? 'application/json' : 'text/plain' } }));
+  } else if (kind === 5) {
+    dlChunk(m);
   } else if (kind === 4) {
     try {
       const j = JSON.parse(new TextDecoder().decode(m));
@@ -1306,7 +1320,7 @@ function btDeliver(kind, m) {
       boxLog = j.log || '';
       if (D.log) D.log = boxLog || D.log;
       if ($('#tab-setup').classList.contains('on')) fillSys();
-      if ($('#tab-log').classList.contains('on')) wifiInfo();
+      if (secOn('files')) wifiInfo();
     } catch (e) {}
   }
 }
@@ -1354,7 +1368,7 @@ function btLost() {
   BT.state = 'idle';
   btFailAll();
   btRetry();
-  if ($('#tab-log').classList.contains('on')) wifiInfo();
+  if (secOn('files')) wifiInfo();
 }
 
 function btRetry() {
@@ -1373,11 +1387,10 @@ async function btWatch(dev) {
 
 function btOnline() {
   filesAt = 0;
-  if ($('#tab-log').classList.contains('on')) wifiInfo();
+  if (secOn('files')) wifiInfo();
   fetch('/time?t=' + Math.floor(Date.now() / 1000) + '&tz=' + new Date().getTimezoneOffset()).catch(() => {});
   fetch('/cfg').then(r => r.json()).then(j => { C = j; fillCfg(); }).catch(() => {});
-  if ($('#tab-codes').classList.contains('on')) { dtcGo(''); modsGo(''); }
-  if ($('#tab-log').classList.contains('on')) idPoll();
+  setupSecs();
   shiftLoad();
   if ($('#tab-trips').classList.contains('on')) tripsLoad();
 }
@@ -1425,23 +1438,41 @@ setInterval(() => {
   $('#btBtn').hidden = BT.state === 'on';
   $('#txHint').hidden = !(D.lo && Date.now() - lastMsg < 1500 && (D.adv == null || D.volt == null));
   const bdg = $('#celBadge'), cel = Date.now() - lastMsg < 1500 && D.mil;
-  bdg.hidden = !cel;
-  if (cel) bdg.textContent = D.dtcn || '!';
+  bdg.hidden = $('#celBadge2').hidden = !cel;
+  if (cel) bdg.textContent = $('#celBadge2').textContent = D.dtcn || '!';
 }, 50);
 
 /* ================= tabs ================= */
 let idTimer = null;
+// Setup is one tab of collapsible groups; each group's live parts only run while it's open on screen
+const secOn = s => $('#tab-setup').classList.contains('on') && !!$(`details[data-sec=${s}]`)?.open;
+function setupSecs(justOpened) {
+  const car = secOn('car');
+  if (car && !idTimer) { idPoll(); idTimer = setInterval(idPoll, 1000); }
+  if (!car && idTimer) { clearInterval(idTimer); idTimer = null; }
+  if (secOn('bench')) fillSys();
+  if (secOn('files')) { wifiInfo(); if (!justOpened || justOpened === 'files') filesLoad(); }
+  if (secOn('codes') && (!justOpened || justOpened === 'codes')) { dtcGo(''); modsGo(''); }
+}
+// "?" buttons open the explainer text they point at, in place
+document.addEventListener('click', e => {
+  const b = e.target.closest('.qbtn');
+  if (!b) return;
+  e.preventDefault(); e.stopPropagation();
+  const h = document.getElementById(b.dataset.q);
+  if (!h) return;
+  h.hidden = !h.hidden;
+  b.setAttribute('aria-expanded', String(!h.hidden));
+}, true);
+document.querySelectorAll('.qbtn').forEach(b => { b.setAttribute('aria-expanded', 'false'); b.setAttribute('aria-controls', b.dataset.q); });
 document.querySelectorAll('nav button').forEach(b => b.addEventListener('click', () => {
   const t = b.dataset.tab;
   document.querySelectorAll('nav button').forEach(x => x.setAttribute('aria-pressed', String(x === b)));
   document.querySelectorAll('.tab').forEach(x => x.classList.toggle('on', x.id === 'tab-' + t));
-  clearInterval(idTimer); idTimer = null;
-  if (t === 'log') { idPoll(); idTimer = setInterval(idPoll, 1000); wifiInfo(); }
   if (t === 'g') shiftDraw();
   clearInterval(trTimer);
   if (t === 'trips') { tripsLoad(); trTimer = setInterval(tripsLoad, 5000); }
-  if (t === 'setup') fillSys();
-  if (t === 'codes') { dtcGo(''); modsGo(''); }
+  setupSecs();
   window.scrollTo(0, 0);
 }));
 
@@ -1547,7 +1578,7 @@ $('#geoBtn').addEventListener('click', () => {
 });
 
 $('#canTx').addEventListener('change', e => {
-  if (e.target.checked && !confirm('Turn on transmit? Only after a listen-only drive shows 0 bus errors/s on the Log tab.')) {
+  if (e.target.checked && !confirm('Turn on transmit? Only after a listen-only drive shows 0 bus errors/s under Setup, Car connection.')) {
     e.target.checked = false; return;
   }
   post({ canTx: e.target.checked ? 1 : 0 }, e.target.checked ? 'Transmit on' : 'Listen-only');
@@ -1576,7 +1607,7 @@ function fillSys() {
   const rows = [
     ['Bluetooth', on ? `connected${D.mtu ? ', packet ' + D.mtu : ''}` : 'not connected'],
     ['Auto-connect', btAutoOk() ? 'on' : 'needs Chrome flag (see below)'],
-    ['Box WiFi', on ? (D.files ? `off until Switch box to WiFi (Log tab): ${D.ssid || 'ESP-OBD'}, ${D.ip || '192.168.4.1'}` : `${D.ssid || '—'}, ${D.ip || '—'}, ${D.cli ?? 0} joined`) : '—'],
+    ['Box WiFi', on ? (D.files ? `off until Switch box to WiFi (Setup, Files & firmware): ${D.ssid || 'ESP-OBD'}, ${D.ip || '192.168.4.1'}` : `${D.ssid || '—'}, ${D.ip || '—'}, ${D.cli ?? 0} joined`) : '—'],
     ['Name', D.host || '—'], ['Bus', on ? (D.fps ?? 0) + ' frames/s' : '—'],
     ['G-meter source', on ? (D.gcar ? "car's sensor" : D.imu ? "box's sensor (car signal missing)" : 'none') : '—'],
     ['Box motion sensor', on ? (D.imu ? 'ok' : 'not found') : '—'],
@@ -1590,14 +1621,25 @@ function fillSys() {
 }
 
 let filesAt = 0;                          // when the box was sent to WiFi Files mode
+// One button: "Switch box to WiFi" while connected; once the box has switched (or whenever the page
+// isn't connected, in case the box is already on WiFi) it becomes "Go to 192.168.4.1". It can't jump
+// there by itself: the phone has to join the ESP-OBD WiFi first.
 function wifiInfo() {
   $('#wSsid').textContent = D.ssid || 'ESP-OBD';
-  const on = BT.state === 'on' && Date.now() - lastMsg < 1500;
-  $('#wifiInfo').textContent = filesAt ? `Box is on WiFi. Join ${D.ssid || 'ESP-OBD'}, then tap Open.`
-    : on ? (D.files ? 'Box is on Bluetooth. WiFi is off.' : 'This box firmware has no WiFi switch. Update it to v21 or later.') : 'Not connected';
-  $('#filesBtn').disabled = !on || !D.files || !!filesAt;
+  const on = BT.state === 'on' && Date.now() - lastMsg < 1500, go = !!filesAt || !on;
+  $('#wifiInfo').textContent = filesAt ? `Box is on WiFi. Join ${D.ssid || 'ESP-OBD'}, then tap Go.`
+    : on ? (D.files ? 'Box is on Bluetooth. WiFi is off.' : 'This box firmware has no WiFi switch. Update it to v21 or later.')
+    : 'Not connected. If the box is already on WiFi, join it and tap Go.';
+  $('#filesBtn').textContent = go ? 'Go to 192.168.4.1' : 'Switch box to WiFi';
+  $('#filesBtn').disabled = !go && !D.files;
 }
 $('#filesBtn').addEventListener('click', async () => {
+  if ($('#filesBtn').textContent.startsWith('Go')) {
+    const a = document.createElement('a');
+    Object.assign(a, { href: 'http://192.168.4.1/', target: '_blank', rel: 'noopener' });
+    document.body.append(a); a.click(); a.remove();
+    return;
+  }
   if ((D.log || D.rpm > 400) && !confirm('The engine is running or a recording is on. Switching to WiFi ends this drive and the recording. Switch anyway?')) return;
   try {
     const r = await fetch('/files');
@@ -1606,6 +1648,107 @@ $('#filesBtn').addEventListener('click', async () => {
     toast('Box restarting on WiFi');
     wifiInfo();
   } catch (e) { toast('No connection'); }
+});
+
+/* ================= files on the card, over Bluetooth (box v28+) ================= */
+const esc = t => String(t).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
+const fmtSize = n => n >= 1048576 ? (n / 1048576).toFixed(1) + ' MB' : Math.max(1, Math.round(n / 1024)) + ' KB';
+let filesBusy = false;
+async function filesLoad() {
+  if (BT.state !== 'on') { $('#fileInfo').textContent = 'Connect to see the files'; $('#fileList').innerHTML = ''; return; }
+  if (filesBusy) return;
+  filesBusy = true;
+  try {
+    const r = await fetch('/logs');
+    if (!r.ok) throw new Error(await r.text());
+    filesShow(await r.json());
+  } catch (e) {
+    $('#fileInfo').textContent = /Not found/.test(e.message)
+      ? 'This box firmware can\'t send files over Bluetooth. Update it to v28 (WiFi below).' : 'Couldn\'t list files: ' + e.message;
+    $('#fileList').innerHTML = '';
+  }
+  filesBusy = false;
+}
+function filesShow(j) {
+  if (!j.sd) { $('#fileInfo').textContent = 'No SD card found'; $('#fileList').innerHTML = ''; return; }
+  const f = j.files.slice().sort((a, b) => (b.t - a.t) || (a.n < b.n ? 1 : -1));
+  $('#fileInfo').textContent = `${f.length} file${f.length === 1 ? '' : 's'}, ${j.usedMB} of ${j.totalMB} MB used`;
+  $('#fileList').innerHTML = f.length ? f.map(x => `<div class="frow"><span class="fn">${esc(x.n)}<br><span class="muted">${fmtSize(x.s)}${
+    x.n === j.cur ? ', recording now' : ''}</span></span><button type="button" data-dl="${esc(x.n)}">Save</button><button type="button" data-del="${esc(x.n)}"${
+    x.n === j.cur ? ' disabled' : ''}>Delete</button></div>`).join('') : '<p class="hint">No files on the card.</p>';
+}
+$('#fileRefresh').addEventListener('click', filesLoad);
+$('#fileList').addEventListener('click', async e => {
+  const b = e.target.closest('button');
+  if (!b) return;
+  if (b.dataset.dl) return dlStart(b.dataset.dl);
+  const n = b.dataset.del;
+  if (!n || !confirm(`Delete ${n} from the card?`)) return;
+  try {
+    const r = await fetch('/del?f=' + encodeURIComponent(n));
+    if (!r.ok) return toast(await r.text());
+    filesShow(await r.json()); toast('Deleted ' + n);
+  } catch (e) { toast('No connection'); }
+});
+
+// A download: the box streams the file as numbered chunks; the page puts them together and saves it.
+// If nothing arrives for 3 s (link dropped and came back), it asks again from where it got to.
+const DL = { on: false };
+async function dlStart(name) {
+  if (DL.on) return toast('A download is already running');
+  Object.assign(DL, { on: true, name, size: 0, buf: null, got: 0, t0: Date.now(), last: Date.now(), tries: 0 });
+  $('#dlStop').hidden = false;
+  dlShow();
+  try {
+    const r = await fetch('/get?f=' + encodeURIComponent(name));
+    if (!r.ok) throw new Error(await r.text());
+    const j = await r.json();
+    DL.size = j.size; DL.buf = new Uint8Array(j.size);
+    if (!j.size) return dlDone();
+    DL.timer = setInterval(dlWatch, 1000);
+  } catch (e) { dlEnd('Download failed: ' + e.message); }
+}
+function dlChunk(m) {
+  if (!DL.on || !DL.buf || m.length < 4) return;
+  const off = new DataView(m.buffer, m.byteOffset, 4).getUint32(0, true);
+  if (off !== DL.got) return;                    // out of step after a resume: wait for the right piece
+  const n = Math.min(m.length - 4, DL.size - off);
+  DL.buf.set(m.subarray(4, 4 + n), off);
+  DL.got += n; DL.last = Date.now(); DL.tries = 0;
+  if (DL.got >= DL.size) dlDone(); else dlShow();
+}
+async function dlWatch() {
+  if (!DL.on || Date.now() - DL.last < 3000 || BT.state !== 'on') return;
+  if (++DL.tries > 5) return dlEnd('Download stopped: no data. Tap Save to try again.');
+  DL.last = Date.now();
+  try { await fetch(`/get?f=${encodeURIComponent(DL.name)}&off=${DL.got}`); } catch (e) {}
+}
+function dlShow() {
+  $('#dlBar').hidden = false;
+  const s = Math.max(0.1, (Date.now() - DL.t0) / 1000);
+  $('#dlInfo').textContent = DL.size
+    ? `Downloading ${DL.name}: ${Math.floor(DL.got * 100 / DL.size)}% (${fmtSize(DL.got)} of ${fmtSize(DL.size)}, ${Math.round(DL.got / 1024 / s)} KB/s)`
+    : `Starting ${DL.name}…`;
+}
+function dlDone() {
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(new Blob([DL.buf], { type: 'application/octet-stream' }));
+  a.download = DL.name;
+  document.body.append(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(a.href), 60000);
+  const s = (Date.now() - DL.t0) / 1000;
+  dlEnd(`Saved ${DL.name} to Downloads: ${fmtSize(DL.size)} in ${s.toFixed(0)} s (${Math.round(DL.size / 1024 / Math.max(0.1, s))} KB/s)`);
+}
+function dlEnd(msg) {
+  clearInterval(DL.timer);
+  DL.on = false; DL.buf = null;
+  $('#dlBar').hidden = false; $('#dlInfo').textContent = msg; $('#dlStop').hidden = true;
+  toast(msg.split(':')[0]);
+}
+$('#dlStop').addEventListener('click', () => {
+  if (!DL.on) return;
+  fetch('/get?stop=1').catch(() => {});
+  dlEnd('Download cancelled');
 });
 
 /* ================= check-engine codes ================= */
@@ -1949,7 +2092,9 @@ async function tripsLoad() {
       `<details class="trD" data-t="${d.t}-${d.d}"${open.has(`${d.t}-${d.d}`) ? ' open' : ''}><summary>` +
       `<span class="trW">${trWhen(d.t)}</span><span class="trS">${d.mi.toFixed(1)} mi · ${trDur(d.d)} · top ${d.top.toFixed(0)} mph</span></summary>` +
       trHtml(d) + '</details>').join('') : '<p class="hint">No finished drives yet.</p>';
-  } catch (e) {}
+    $('#trLast').hidden = !j.last;                           // box v28+: how the last drive ended
+    if (j.last) $('#trLast').textContent = 'Last drive: ' + j.last;
+  } catch (e) { $('#trList').innerHTML = `<p class="hint">Couldn't load drives: ${e.message}</p>`; }
   trBusy = false;
 }
 
@@ -1966,7 +2111,7 @@ document.querySelectorAll('details.sec').forEach(d => {
   try { d.open = localStorage.getItem('espobd.sec.' + d.dataset.sec) === '1'; } catch (e) {}
   d.addEventListener('toggle', () => {
     try { localStorage.setItem('espobd.sec.' + d.dataset.sec, d.open ? '1' : '0'); } catch (e) {}
-    if (d.open && d.dataset.sec === 'bench') fillSys();
+    if (d.open) setupSecs(d.dataset.sec); else setupSecs('none');
   });
 });
 

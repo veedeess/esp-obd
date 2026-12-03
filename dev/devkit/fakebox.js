@@ -209,7 +209,7 @@ const fakeApi = async (url, opt = {}) => {
   if (path === '/cfg') return reply(CFG);
   if (path === '/tc') {                              // v27: a request flips TC ~150 ms later, like the ABS module
     if (q.has('set')) {
-      if (!CFG.canTx) return reply('Needs Transmit on (Log tab)', false);
+      if (!CFG.canTx) return reply('Needs Transmit on (Setup, Car connection)', false);
       if (TC.req === 1) return reply('Already sending', false);
       const want = +q.get('set'); TC.req = 1;
       setTimeout(() => { TC.on = want; TC.req = 2; TC.n++; }, 150);
@@ -223,13 +223,13 @@ const fakeApi = async (url, opt = {}) => {
     return reply({ log: REC.on ? recName() : '' });
   }
   if (path === '/mark') return REC.on ? reply({ mark: ++REC.marks }) : reply('Not logging', false);
-  if (path === '/logs') {
+  if (path === '/logs' || path === '/del') {
+    if (path === '/del') LOGS.files = LOGS.files.filter(x => x.n !== q.get('f'));
     const f = LOGS.files.slice();
     if (REC.on) f.unshift({ n: recName(), s: Math.round((performance.now() - REC.start) * 0.9), t: Date.now() / 1000 });
     return reply({ ...LOGS, cur: REC.on ? recName() : '', capf: '', files: f });
   }
   if (path === '/dl') return { ok: true, text: async () => fakeCsv(q.get('f') === recName() ? Math.max(5, (performance.now() - REC.start) / 1000) : 240) };
-  if (path === '/del') { LOGS.files = LOGS.files.filter(x => x.n !== q.get('f')); return reply({}); }
   if (path === '/t0') { Object.assign(TM, { b60: null, t30: null, t60: null, t8: null, trap8: null, b60ft: null, b60s: null }); TM.roll.forEach(r => r.val = null); return reply({}); }
   if (path === '/dtc') {
     const now = performance.now();
@@ -398,7 +398,8 @@ const fakeApi = async (url, opt = {}) => {
     const past = (h, mi, d, top) => ({ t: fd.t0 - h * 3600, d, m: Math.round(d * 0.85), i: Math.round(d * 0.15), mi, top, rpm: 5200 + h * 40,
       gs: [40, 160, 420, 520, Math.round(d * 0.3)], sh: 38 + h, em: 201, ea: 194, im: 81, ia: 70, gf: 280, gb: -460, gl: 380, hs: 1,
       pm: 100, wot: 9, ca: 1120, cb: 760, cw: 1680, dr: 1460, ht: 2 });
-    return { n: 3, cur, list: [past(3, 14.2, 1520, 63), past(26, 31.7, 2810, 74), past(50, 6.3, 840, 48)] };
+    return { n: 3, cur, list: [past(3, 14.2, 1520, 63), past(26, 31.7, 2810, 74), past(50, 6.3, 840, 48)],
+      last: 'Kept: 14.2 mi, 25 min. Ended by the box going to sleep.' };
   }
   let tL = 0, tP = 0, tI = 0;
   async function loop() {
@@ -411,6 +412,18 @@ const fakeApi = async (url, opt = {}) => {
       if (path === '/time') body = 'ok';
       else if (path === '/shift') body = JSON.stringify(FB.shift || { n: 0 });
       else if (path === '/drives') body = JSON.stringify(fakeDrives());
+      else if (path === '/get') {                   // v28 Bluetooth download: stream kind-5 chunks
+        const qq = new URLSearchParams(q);
+        if (qq.has('stop')) { FB.dl = null; body = 'ok'; }
+        else {
+          const f = LOGS.files.find(x => x.n === qq.get('f'));
+          if (!f) { code = 404; body = 'Not found'; }
+          else {
+            const size = Math.min(f.s, FB.dlMax || 300000), off = Math.min(+qq.get('off') || 0, size);
+            FB.dl = { size, off }; body = JSON.stringify({ f: f.n, size, off });
+          }
+        }
+      }
       else if (path === '/files') {                 // box restarts into WiFi Files mode, Bluetooth off
         body = 'ok';
         setTimeout(() => { FB.files = true; FB.powerOff(); }, 1200);
@@ -424,6 +437,14 @@ const fakeApi = async (url, opt = {}) => {
       queue(3, new TextEncoder().encode(`${id} ${code} ${body}`), false);
     }
     if (ready()) {
+      while (FB.dl && !FB.dlPause && FB.q.filter(m => m.kind === 5).length < 2 && FB.q.length < 6) {
+        const n = Math.min(2048, FB.dl.size - FB.dl.off);
+        if (n <= 0) { FB.dl = null; break; }
+        const c = new Uint8Array(4 + n);
+        new DataView(c.buffer).setUint32(0, FB.dl.off, true);
+        for (let i = 0; i < n; i++) c[4 + i] = ((FB.dl.off + i) * 31) & 255;   // checkable pattern
+        queue(5, c, false); FB.dl.off += n;
+      }
       if (now - tL >= 50) { tL = now; const L = sim(); FB.L = L; fakeShift(L); queue(1, live(L), true); }
       if (now - tP >= (FB.mtu >= 100 ? 100 : 250)) {
         tP = now; const hex = (FB.L || sim()).px, a = new Uint8Array(hex.length / 2);

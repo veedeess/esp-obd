@@ -8,7 +8,7 @@ python3 "$KIT/extract_wifi.py" "$WEBH" "$OUT/wifi.html"; export WIFI_HTML=$OUT/w
 (cd "$REPO" && python3 -m http.server 8765 >/dev/null 2>&1 &) ; sleep 1
 export NODE_PATH=$(npm root -g)
 fail=0
-for t in e2e files strip gauges themes tc wifipage; do
+for t in e2e files strip gauges themes tc layout wifipage; do
   echo "== $t"; timeout 300 node "$KIT/$t.js" 2>&1 | grep -v '^PASS' ; [ ${PIPESTATUS[0]} -eq 0 ] || fail=1
 done
 pkill -f "http.server 8765" 2>/dev/null

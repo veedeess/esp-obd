@@ -37,7 +37,7 @@ let bad = 0; const ok = (c, m) => { console.log((c ? 'PASS ' : 'FAIL ') + m); if
   ok(true, 'TC back on');
   // Setup option saves to the box
   await p.click('nav button[data-tab=setup]');
-  await p.evaluate(() => { document.querySelector('details[data-sec=tc]').open = true; });
+  await p.evaluate(() => { document.querySelector('details[data-sec=carsetup]').open = true; });
   await p.click('[data-k=tcAuto]'); await p.waitForTimeout(400);
   ok(await p.evaluate(() => C.tcAuto === 1), 'Turn TC off at every start saves');
   ok(!errs.length, 'no page errors' + (errs.length ? ': ' + errs.join(' | ') : ''));

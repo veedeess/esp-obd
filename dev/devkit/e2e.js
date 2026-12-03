@@ -28,7 +28,8 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
     check(d.rpm > 500 && d.px === 360 && d.ect === 196 && d.shift === '6200' && d.fw === '2026-11-30 v9', `[${mtu}] data ${JSON.stringify(d)}`);
     if (mtu === 517) await p.screenshot({ path: (process.env.OUT || '/tmp') + '/' + 'gauges.png' });
     // codes
-    await p.click('nav button[data-tab=codes]');
+    await p.click('nav button[data-tab=setup]');
+    await p.evaluate(() => { document.querySelector('details[data-sec=codes]').open = true; });
     await sleep(800);
     await p.click('#readDtc');
     await p.waitForFunction(() => /P0133/.test(document.querySelector('#dtcOut').textContent), null, { timeout: 6000 }).catch(() => {});
@@ -36,8 +37,8 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
     await p.click('#scanMods');
     await p.waitForFunction(() => /Found 5/.test(document.querySelector('#modInfo').textContent), null, { timeout: 12000 }).catch(() => {});
     check(/Found 5/.test(await p.$eval('#modInfo', e => e.textContent)), `[${mtu}] module scan: ${await p.$eval('#modInfo', e => e.textContent)}`);
-    // log tab
-    await p.click('nav button[data-tab=log]');
+    // recording, files and car connection groups (Setup)
+    await p.evaluate(() => ['rec', 'files', 'car'].forEach(s => { document.querySelector(`details[data-sec=${s}]`).open = true; }));
     await sleep(1800);
     const ids = await p.$$eval('#ids .idrow', e => e.length);
     check(ids === 24, `[${mtu}] CAN IDs listed: ${ids}`);
@@ -50,7 +51,7 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
     await p.click('#logStart'); await sleep(600);
     check(/Not recording/.test(await p.$eval('#recInfo', e => e.textContent)), `[${mtu}] log stopped`);
     check(/Box is on Bluetooth/.test(await p.$eval('#wifiInfo', e => e.textContent)), `[${mtu}] wifi hand-off info`);
-    if (mtu === 517) await p.screenshot({ path: (process.env.OUT || '/tmp') + '/' + 'log.png', fullPage: true });
+    if (mtu === 517) await p.screenshot({ path: (process.env.OUT || '/tmp') + '/' + 'setup.png', fullPage: true });
     // setup save
     await p.click('nav button[data-tab=setup]');
     await p.evaluate(() => document.querySelectorAll('details.sec').forEach(d => d.open = true));

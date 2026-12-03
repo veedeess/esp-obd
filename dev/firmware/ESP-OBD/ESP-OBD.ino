@@ -45,7 +45,7 @@
 #include "webpage.h"
 
 // ===================== names / network =====================
-#define FW_VERSION "2026-12-03 v27"
+#define FW_VERSION "2026-12-03 v28"
 #define HOSTNAME  "esp-obd"        // http://esp-obd.local, OTA port name
 #define AP_SSID   "ESP-OBD"
 #define AP_PASS   "your-password"  // WPA2, 8+ characters: set your own (public copy)
@@ -166,6 +166,7 @@ struct CapItem { twai_message_t m; uint32_t tHi, tLo; bool own; };   // stamp: e
 // 0x80 last fragment. Messages longer than one notification are split; the page joins them.
 //   kind 1 live data (binary, 20 Hz)   kind 2 strip pixels (R,G,B x 60)
 //   kind 3 reply to a request ("<id> <http code> <body>")   kind 4 info JSON (1 Hz)
+//   kind 5 file data for a Bluetooth download (v28): [u32 byte offset][up to DL_CHUNK bytes]
 // Requests are written to BLE_RX as "<id> <path>?<query>", the same paths as the HTTP API.
 struct BleReq { char s[256]; };
 struct BleOut { uint8_t kind; std::string data; size_t off; uint8_t frag; };
@@ -320,7 +321,7 @@ char     slClock[24] = "";
 int      shWriteI = -1;      // next row of shLast to append to /shifts.csv (-1 = nothing pending)
 uint16_t shFileN = 0;
 
-// CAN bus health (Log tab)
+// CAN bus health (Setup, Car connection)
 bool     canListen = true;  // controller currently in listen-only mode
 uint32_t busErrPs = 0, busErrLast = 0;
 uint8_t  canTec = 0, canRec = 0, canSt = 0;
@@ -359,6 +360,10 @@ bool     markPending = false;
 
 // ===================== SD: raw CAN capture =====================
 File     capF;
+// Bluetooth download (v28): one file at a time, streamed as kind-5 messages from bleTick
+File     dlF;
+uint32_t dlOff = 0, dlSize = 0;
+const int DL_CHUNK = 2048;
 char     capName[40] = "";
 static char capBuf[4096];            // recording write buffer (flushed when full and once a second)
 int      capLen = 0;
@@ -486,7 +491,7 @@ void loadMods();
 
 void startOta() {
   ArduinoOTA.setHostname(HOSTNAME);
-  ArduinoOTA.onStart([]() { driveEnd(millis()); otaActive = true; closeLog(); capStop(); strip.clear(); ledShow(); });
+  ArduinoOTA.onStart([]() { driveEnd(millis(), "a firmware update"); otaActive = true; closeLog(); capStop(); strip.clear(); ledShow(); });
   ArduinoOTA.onEnd([]() { otaActive = false; });
   ArduinoOTA.onError([](ota_error_t e) { otaActive = false; });
   ArduinoOTA.begin();                  // also starts mDNS as esp-obd.local
@@ -543,7 +548,7 @@ void modeSwitch(bool toFiles, uint32_t delayMs, const char* why) {
 
 void restartTick(uint32_t now) {
   if (!restartAt || otaActive || (int32_t)(now - restartAt) < 0) return;
-  driveEnd(now);              // a restart clears RAM: save the drive and close any recording first
+  driveEnd(now, "a WiFi/Bluetooth mode switch");   // a restart clears RAM: save the drive and close any recording first
   closeLog();
   capStop();
   strip.clear(); ledShow();
@@ -669,7 +674,7 @@ void canTask(void*) {
 }
 
 // Every second: read the controller's error counters. If the box is transmitting and sees
-// bus errors, it drops itself to listen-only and stays there until turned back on (Log tab).
+// bus errors, it drops itself to listen-only and stays there until turned back on (Setup, Car connection).
 void busHealthTick(uint32_t now) {
   static uint32_t t = 0;
   if (!canUp || cfg.demo || now - t < 1000) return;
@@ -1036,7 +1041,7 @@ void dgStart(bool clear) {                 // generic OBD codes from the PCM
     strcpy(dgMsg, clear ? "Demo: pretended to clear" : "Demo codes");
     return;
   }
-  if (!cfg.canTx) { strcpy(dgMsg, "Listen-only: turn on Transmit on the Log tab to read codes"); return; }
+  if (!cfg.canTx) { strcpy(dgMsg, "Listen-only: turn on Transmit (Setup, Car connection) to read codes"); return; }
   if (otherTool()) { strcpy(dgMsg, "Another scan tool is talking to the car: unplug it or wait"); return; }
   job = J_OBD; dgStartAt = millis();
   jobStep();
@@ -1052,7 +1057,7 @@ void modsScan() {
     strcpy(modMsg, "Demo: found 5 modules");
     return;
   }
-  if (!cfg.canTx) { strcpy(modMsg, "Listen-only: turn on Transmit on the Log tab to scan"); loadMods(); return; }
+  if (!cfg.canTx) { strcpy(modMsg, "Listen-only: turn on Transmit (Setup, Car connection) to scan"); loadMods(); return; }
   if (otherTool()) { strcpy(modMsg, "Another scan tool is talking to the car: unplug it or wait"); loadMods(); return; }
   memset(seenBits, 0, sizeof seenBits);
   job = J_SCAN; scanPhase = 0; scanId = 0x6FF;
@@ -1077,7 +1082,7 @@ void modsRun() {
     mqLen = 0;
     return;
   }
-  if (!cfg.canTx) { strcpy(modMsg, "Listen-only: turn on Transmit on the Log tab"); mqLen = 0; return; }
+  if (!cfg.canTx) { strcpy(modMsg, "Listen-only: turn on Transmit (Setup, Car connection)"); mqLen = 0; return; }
   if (otherTool()) { strcpy(modMsg, "Another scan tool is talking to the car: unplug it or wait"); mqLen = 0; return; }
   job = J_MODS; mqPos = 0; dgStartAt = millis();
   jobStep();
@@ -1353,7 +1358,7 @@ bool tcShows(bool on) {                  // either status signal already shows t
 const char* tcBlocked() {                // why a request can't go out right now (nullptr = it can)
   uint32_t now = millis();
   if (cfg.demo) return "Demo data is on";
-  if (!cfg.canTx || canListen) return "Needs Transmit on (Log tab)";
+  if (!cfg.canTx || canListen) return "Needs Transmit on (Setup, Car connection)";
   if (!lastRxFrame || now - lastRxFrame > BUS_ALIVE_MS) return "Car is asleep";
   if (job != J_NONE) return "Busy reading codes, try again";
   if (radio1A1T && now - radio1A1T < 1000) return "The radio is changing TC right now";
@@ -1779,18 +1784,29 @@ void driveCsv(const DriveSum& d) {
   f.close();
 }
 
-void driveEnd(uint32_t now) {
+// why = what ended it. The outcome is saved in flash ("dlast", v28) so the Drives tab can say why the
+// last drive was or wasn't kept, even after the box slept or lost power.
+void driveEnd(uint32_t now, const char* why) {
   if (!dActive) return;
   dActive = false;
   DriveSum d = driveSnap(now);
-  if (d.durS < 30) { Serial.println("Drive under 30 s: not kept"); return; }
+  char msg[96];
+  if (d.durS < 30) {
+    snprintf(msg, sizeof msg, "Not kept: only %lu s of engine running (needs 30). Ended by %s.", (unsigned long)d.durS, why);
+    prefs.putString("dlast", msg);
+    Serial.println(msg);
+    return;
+  }
   memmove(&dHist[1], &dHist[0], sizeof(DriveSum) * (DRIVE_HIST - 1));
   dHist[0] = d;
   if (dHistN < DRIVE_HIST) dHistN++;
-  prefs.putBytes("drives", dHist, sizeof(DriveSum) * dHistN);
+  size_t want = sizeof(DriveSum) * dHistN, wrote = prefs.putBytes("drives", dHist, want);
   driveCsv(d);
   dCount++;
-  Serial.printf("Drive ended: %.1f mi, %lu s\n", d.dist, (unsigned long)d.durS);
+  if (wrote != want) snprintf(msg, sizeof msg, "Kept until restart only: saving to flash failed (%u of %u bytes). Ended by %s.", (unsigned)wrote, (unsigned)want, why);
+  else snprintf(msg, sizeof msg, "Kept: %.1f mi, %lu min. Ended by %s.", d.dist, (unsigned long)(d.durS / 60), why);
+  prefs.putString("dlast", msg);
+  Serial.println(msg);
 }
 
 void driveLoad() {
@@ -1806,7 +1822,7 @@ void driveTick(uint32_t now) {
   if (dt < 100) return;                          // 10 Hz
   dLastT = now;
   if (!dStart && timeSet) dStart = time(nullptr) - (now - dStartMs) / 1000;   // clock arrived later
-  if (!running) { if (now - dLastRunMs > DRIVE_END_MS) driveEnd(now); return; }
+  if (!running) { if (now - dLastRunMs > DRIVE_END_MS) driveEnd(now, "engine off 2 min"); return; }
   dLastRunMs = now;
   float spd = fresh(P_SPD, 1000) ? pv[P_SPD] : 0;
   dDist += spd * dt / 3600000.0f;
@@ -1845,7 +1861,9 @@ void handleDrives() {                    // current drive (or null) + the last 1
   if (dActive) driveJson(j, driveSnap(millis())); else j += "null";
   j += ",\"list\":[";
   for (int i = 0; i < dHistN; i++) { if (i) j += ','; driveJson(j, dHist[i]); }
-  j += "]}";
+  String last = prefs.getString("dlast", "");             // v28: how the last drive ended
+  last.replace("\"", "'");
+  j += "],\"last\":\""; j += last; j += "\"}";
   reply(200, "application/json", j);
 }
 
@@ -2240,7 +2258,7 @@ void exitRun() {
 void goSleep(bool peek) {
   Serial.println(peek ? "Engine off 2 min, bus still awake: sleeping, checking every 20 s"
                       : "Bus quiet: deep sleep until CAN traffic");
-  driveEnd(millis());
+  driveEnd(millis(), "the box going to sleep");
   closeLog();
   capStop();
   strip.clear(); ledShow();
@@ -2523,6 +2541,7 @@ void bleTick(uint32_t now) {
       bleQueue(4, (const uint8_t*)j, n, true);
     }
   }
+  dlTick();
   bleSendSome();
 }
 
@@ -2592,7 +2611,7 @@ void handleFwUpload() {
   HTTPUpload& u = server.upload();
   if (u.status == UPLOAD_FILE_START) {
     fwOk = false; fwErr = "";
-    driveEnd(millis());
+    driveEnd(millis(), "a firmware update");
     otaActive = true;
     closeLog(); capStop();
     strip.clear(); ledShow();
@@ -2695,7 +2714,7 @@ bool safeName(const String& f) {
 }
 
 void handleLogs() {
-  if (!sdMount()) { server.send(200, "application/json", "{\"sd\":0,\"files\":[]}"); return; }
+  if (!sdMount()) { reply(200, "application/json", "{\"sd\":0,\"files\":[]}"); return; }
   String j = "{\"sd\":1,\"totalMB\":" + String((uint32_t)(SD.totalBytes() / 1048576)) +
              ",\"usedMB\":" + String((uint32_t)(SD.usedBytes() / 1048576)) +
              ",\"cur\":\"" + String(logName[0] ? logName + 1 : "") +
@@ -2714,7 +2733,7 @@ void handleLogs() {
   }
   root.close();
   j += "]}";
-  server.send(200, "application/json", j);
+  reply(200, "application/json", j);
 }
 
 void handleDownload() {
@@ -2730,12 +2749,46 @@ void handleDownload() {
 
 void handleDelete() {
   String f = argA("f");
-  if (!sdOk || !safeName(f)) { server.send(400, "text/plain", "Bad file name"); return; }
+  if (!sdOk || !safeName(f)) { reply(400, "text/plain", "Bad file name"); return; }
   if ((logF && f == String(logName + 1)) || (capF && f == String(capName + 1))) {
-    server.send(409, "text/plain", "That file is recording"); return;
+    reply(409, "text/plain", "That file is recording"); return;
   }
+  if (dlF && !strcmp(dlF.name(), f.c_str())) dlF.close();
   SD.remove("/" + f);
   handleLogs();
+}
+
+// Bluetooth download (v28). /get?f=<name>&off=<n>: send the file from byte n as kind-5 messages
+// ([u32 offset][data]); the page resumes from where it got to if the link drops. /get?stop=1 cancels.
+void handleGet() {
+  if (hasA("stop")) { if (dlF) dlF.close(); reply(200, "text/plain", "ok"); return; }
+  String f = argA("f");
+  if (!sdMount() || !safeName(f)) { reply(400, "text/plain", "Bad file name"); return; }
+  if (logF && f == String(logName + 1)) { recWrite(); if (logF) logF.flush(); }   // a recording in progress: up to now
+  if (dlF) dlF.close();
+  dlF = SD.open("/" + f, FILE_READ);
+  if (!dlF) { reply(404, "text/plain", "Not found"); return; }
+  dlSize = dlF.size();
+  dlOff = min((uint32_t)max(0L, argA("off").toInt()), dlSize);
+  dlF.seek(dlOff);
+  reply(200, "application/json", "{\"f\":\"" + f + "\",\"size\":" + String(dlSize) + ",\"off\":" + String(dlOff) + "}");
+}
+
+void dlTick() {                          // keep two file chunks queued while a download runs
+  if (!dlF) return;
+  if (!bleReady()) { dlF.close(); return; }
+  static uint8_t buf[4 + DL_CHUNK];
+  int queued = 0;
+  for (int i = 0; i < bleOutN; i++) if (bleOutQ[i].kind == 5) queued++;
+  while (dlF && queued < 2 && bleOutN < 6) {
+    if (dlOff >= dlSize) { dlF.close(); break; }
+    int n = dlF.read(buf + 4, min((uint32_t)DL_CHUNK, dlSize - dlOff));
+    if (n <= 0) { dlF.close(); break; }
+    memcpy(buf, &dlOff, 4);
+    bleQueue(5, buf, n + 4, false);
+    dlOff += n;
+    queued++;
+  }
 }
 
 void handleLogCmd() {
@@ -2904,7 +2957,7 @@ const Route BLE_ROUTES[] = {
   {"/log", handleLogCmd}, {"/mark", handleMark}, {"/dtc", handleDtc}, {"/mods", handleMods},
   {"/canids", handleCanIds}, {"/cap", handleCap}, {"/selftest", handleSelfTest}, {"/time", handleTime},
   {"/shift", handleShift}, {"/drives", handleDrives}, {"/files", handleFiles},
-  {"/tc", handleTc},
+  {"/tc", handleTc}, {"/logs", handleLogs}, {"/del", handleDelete}, {"/get", handleGet},
 };
 
 String urlDecode(const char* s, size_t n) {
@@ -2975,9 +3028,7 @@ void setupServer() {
   webOn("/bt", handleBt);
   server.on("/fw", HTTP_POST, []() { lastWebReq = millis(); handleFwDone(); },
                               []() { lastWebReq = millis(); handleFwUpload(); });
-  webOn("/logs", handleLogs);
   webOn("/dl", handleDownload);
-  webOn("/del", handleDelete);
   server.onNotFound([]() { lastWebReq = millis(); server.sendHeader("Location", "/"); server.send(302); });
   server.begin();
 }
@@ -3049,7 +3100,7 @@ void setup() {
   rxQ = xQueueCreate(192, sizeof(CapItem));   // ~100 ms of a busy bus, rides out SD write pauses
   if (!rxQ) rxQ = xQueueCreate(96, sizeof(CapItem));
   xTaskCreate(canTask, "can", 4096, nullptr, 5, nullptr);   // above loop(), below WiFi
-  canUp = canStart(!cfg.canTx);    // listen-only unless Transmit is on (Log tab)
+  canUp = canStart(!cfg.canTx);    // listen-only unless Transmit is on (Setup, Car connection)
   imuOk = imuInit();
   sdMount();
   heapNote("After CAN + SD");

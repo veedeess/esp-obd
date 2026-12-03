@@ -1,14 +1,14 @@
 # ESP-OBD — developer handoff (read this first in a new chat)
 
 Everything a new chat needs to keep building ESP-OBD exactly like the previous one. Kept current
-with every revision. Last updated: 2026-12-03, firmware v27, page v20.
+with every revision. Last updated: 2026-12-03, firmware v28, page v21.
 
 ## Current versions
 | Piece | Version | Where |
 |---|---|---|
-| Firmware | v27, `FW_VERSION "2026-12-03 v27"`, `CFG_VER 10` | project doc `claude/ESP-OBD_v27.ino` |
+| Firmware | v28, `FW_VERSION "2026-12-03 v28"`, `CFG_VER 10` | project doc `claude/ESP-OBD_v28.ino` |
 | WiFi files page | webpage.h v12 | project doc `claude/webpage.h` |
-| Phone gauge page | v20, `PAGE_VER '2026-12-03 v20'`, sw.js `CACHE 'esp-obd-v6'` | GitHub `veedeess/esp-obd` (GitHub Pages) |
+| Phone gauge page | v21, `PAGE_VER '2026-12-03 v21'`, sw.js `CACHE 'esp-obd-v7'` | GitHub `veedeess/esp-obd` (GitHub Pages) |
 | Dev kit | this doc + `claude/devkit/*` | project docs, and mirrored in the repo's `dev/` folder |
 | Preview artifact | page + fake box | https://claude.ai/artifact/95QqagT5o7ruXzRcCDEaZq (republish to the same URL) |
 
@@ -51,7 +51,8 @@ and `claude/esp-obd-production-pcb.md` (future C5 hardware; the user will not ch
    `&& git -c push.negotiate=true push`.
 6. Preview: `devkit/build_preview.py <repo> devkit/fakebox.js esp-obd-preview.html`, publish with Artifact to the URL above.
 7. Deliver files; update project docs (.ino, webpage.h, this handoff, devkit).
-8. The user flashes over OTA: Log tab → "Switch box to WiFi" → join ESP-OBD → 192.168.4.1 → Firmware update.
+8. The user flashes over OTA: Setup → Files & firmware → "Switch box to WiFi" → join ESP-OBD → "Go to 192.168.4.1"
+   → Firmware update.
    Tell them to open the gauge page twice after a page update (service worker).
 
 ## Build environment (cloud workspace)
@@ -72,7 +73,7 @@ I2C GPIO6/7 (mounted on a sloped panel, auto-leveled); SD SPI CS3 MOSI20 SCK8 MI
 status LED GPIO2 active-LOW. 12 V from DLC pin 16 via buck feeds board + strip (strip is always powered:
 parasitic draw is a known limit; the user's answer is the future C5 board). UltraGauge shares the bus on a splitter.
 
-## Firmware architecture (v27)
+## Firmware architecture (v28)
 - **Two boot modes** (BLE + WiFi don't fit in the C3's RAM together): Bluetooth mode (normal, ~80 KB free) and
   Files mode (hotspot ESP-OBD + web server + ArduinoOTA, BLE off, ~77 KB free). Switch via BLE route `/files`
   (RTC_NOINIT `bootMark`, software restart, phone clock kept). Back to BT when the phone leaves the WiFi (20 s),
@@ -86,6 +87,13 @@ parasitic draw is a known limit; the user's answer is the future C5 board). Ultr
   lit LEDs, fixed in v23). `cfg.stripOff` blanks it (page header Strip button). Snap/glide bands, gear dots.
 - **G-meter**: car sensor 0x090 primary, IMU fallback. IMU lateral sign fixed in v24 by migrating `flipZ` (the
   "Mounted upside down" checkbox now just sets the lateral sign; unchecked is correct for this box).
+- **Bluetooth files (v28)**: `/logs` (list), `/del?f=` (returns the list), `/get?f=&off=` (stream from offset) work
+  over BLE and WiFi (handlers use `reply()`). `dlTick()` keeps two kind-5 messages `[u32 offset][<=2048 bytes]`
+  queued from `dlF` (closed at EOF, on BLE drop, `/get?stop=1`, or when that file is deleted). A recording in
+  progress is flushed first. The page resumes with `off=` after 3 s without data. Firmware updates stay on WiFi.
+- **Drive outcome (v28)**: `driveEnd(now, why)` saves a sentence in NVS `dlast` (kept / not kept: under 30 s /
+  flash save failed, plus what ended it); `/drives` returns it as `last`. Added because the user's Drives list
+  was always empty; next drive should say why.
 - **Recording**: one `.rec` per Record (see format below). Drive summaries (NVS last 10 + drives.csv), shift
   log (shifts.csv, `/shift`), performance timers, sunset auto-dim.
 - **Traction control (v27)**: status from 0x212 b4 bit 0 (backed by 0x211 b5 & 0x48), works listen-only. `/tc?set=0|1`
@@ -109,10 +117,11 @@ parasitic draw is a known limit; the user's answer is the future C5 board). Ultr
 
 ## Bluetooth protocol
 Notifications on BLE_TX: `[kind][flags][payload]`, flags 0x40 first / 0x80 last fragment, low 6 bits = seq.
-Kinds: 1 live (binary, 20 Hz), 2 strip pixels (RGB x 60), 3 reply `"<id> <code> <body>"`, 4 info JSON (1 Hz).
+Kinds: 1 live (binary, 20 Hz), 2 strip pixels (RGB x 60), 3 reply `"<id> <code> <body>"`, 4 info JSON (1 Hz),
+5 file data for a download (v28): `[u32 offset][data]`.
 Requests written to BLE_RX: `"<id> <path>?<query>"`. Routes (also served over WiFi): `/cfg /save /zero /t0 /log
-/mark /dtc /mods /canids /cap /selftest /time /shift /drives /files /tc`. The page's `BLE_API` set must list them.
-WiFi-only: `/ /status /bt /fw /logs /dl /del`.
+/mark /dtc /mods /canids /cap /selftest /time /shift /drives /files /tc /logs /del /get`. The page's `BLE_API` set must list them.
+WiFi-only: `/ /status /bt /fw /dl`.
 
 Live packet (little-endian, int16 0x8000 = no value), 64 bytes:
 - bytes 0-51, 26 int16 (value x scale): rpm 1, mph 10, ect 1, iat 1, adv 10, tps 1, load 1, volt 100, stft 10,
@@ -151,7 +160,15 @@ steer_deg,steer_raw,yaw_raw,yaw2_raw,brkp_20f,brkp_212,map_kpa,tc_on` (tc_on v27
 - TC (v20): Gauges tab bar "Traction control ON/OFF" + Turn TC off/on button (v27 firmware only); TC OFF tag on the
   8-bit panel (RPM box), lamp on Analog, telltale on Retro VFD. Setup > Traction control has the auto-off checkbox.
 - Strip button in the header shows only while connected (no room next to Connect).
-- Files mode: Log tab "Switch box to WiFi" (confirm if engine running or recording).
+- Layout (v21, user's design): status line on its own full-width row under the header buttons (never clipped).
+  Tabs: Gauges | G-meter | Drives | Setup. Setup groups, in the user's order: Recording, Files & firmware,
+  Car connection (Transmit, bus health, self-test, live IDs), Gauge look & shift light, Car setup (Gears, Motion
+  sensor, Traction control), Check engine & modules, Bench & system. Live parts (ID poll, file list, codes) run
+  only while their group is open (`secOn()`, `setupSecs()`). Explainers are `.help` elements hidden behind
+  `.qbtn` "?" buttons (`data-q` = the explainer's id). CEL badge on the Setup tab and the codes group.
+- Files & firmware: Bluetooth file list with Save (download to the phone) / Delete, progress + Cancel. WiFi button
+  reads "Switch box to WiFi" while connected, then "Go to 192.168.4.1" after the switch (or whenever the page is
+  not connected); a page can't join the hotspot, so no automatic redirect.
 - Fake box (`devkit/fakebox.js`): replaces Web Bluetooth; hooks `FAKEBOX.log` (requests seen), `.filesMs`,
   `.powerOff()/.powerOn()`, `?mtu=` URL param. Keep its live packet in step with the firmware.
 
@@ -162,6 +179,7 @@ steer_deg,steer_raw,yaw_raw,yaw2_raw,brkp_20f,brkp_212,map_kpa,tc_on` (tc_on v27
 - RMT LED sender (v23): flicker fix, see Strip.
 - flipZ migration (v24): IMU lateral fit -1.02 vs the car sensor in the Dec 1 recordings. (The signals doc's "needs a sign fix" note is done.)
 - MAP from 0x364 b1/2 (v24): matched PID 0B within 2 kPa (mean diff 0.2).
+- Downloads over Bluetooth (v28, user picked downloads only; firmware updates stay on WiFi).
 - TC from the box (v27): copies the radio's 0x1A1 request exactly (no counter/checksum, identical across 6 presses
   in 1447 + 1507). Auto-off decided once per key cycle so a mid-drive manual TC-on is respected.
 - Engine-off sleep (v26, user's choice): 10 s under 500 rpm stops polling, 2 min sleeps even with the bus awake,

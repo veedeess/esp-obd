@@ -45,7 +45,7 @@
 #include "webpage.h"
 
 // ===================== names / network =====================
-#define FW_VERSION "2026-12-02 v25"
+#define FW_VERSION "2026-12-02 v26"
 #define HOSTNAME  "esp-obd"        // http://esp-obd.local, OTA port name
 #define AP_SSID   "ESP-OBD"
 #define AP_PASS   "your-password"  // WPA2, 8+ characters: set your own (public copy)
@@ -78,8 +78,11 @@ const uint32_t OTHER_TOOL_MS   = 2000;    // another tool's request seen this re
 const uint32_t BC_STALE_MS     = 1000;    // a broadcast value older than this: fall back to polling its PID
 const uint32_t POLL_SLOT_MS    = 200;     // broadcast covers the fast stuff: one request per 200 ms, ~1 Hz per polled PID
 const uint32_t GEAR_HOLD_MS    = 300;     // a new gear reading must hold this long before it's shown
-const uint32_t IDLE_POLL_MS    = 1000;    // engine off: RPM / check-engine status, alternating
-const uint32_t RUN_EXIT_MS     = 30000;   // engine off this long -> back to idle
+const uint16_t ENGINE_ON_RPM   = 500;     // engine counts as running at this rpm and above (v26)
+const uint32_t RUN_EXIT_MS     = 10000;   // under ENGINE_ON_RPM this long -> engine off, all polling stops (v26: was 30 s)
+const uint32_t ENGINE_OFF_SLEEP_MS = 120000;  // engine off this long -> deep sleep, even if the bus is still awake (v26)
+const uint32_t PEEK_MS         = 20000;   // that sleep with the bus awake: wake on a timer this often to check (v26)
+const uint32_t PEEK_LISTEN_MS  = 600;     // how long each check listens for the rpm frame (0x201 is 100 Hz)
 const uint32_t BUS_ALIVE_MS    = 500;     // only transmit if we heard the bus this recently
 const uint32_t SLEEP_QUIET_MS  = 30000;   // bus silent this long -> deep sleep
 const uint32_t WAKE_LISTEN_MS  = 10000;   // woke up but heard nothing -> back to sleep
@@ -316,6 +319,9 @@ float    nightAmt = 0;      // 0 = day brightness, 1 = night brightness (auto-di
 // clock from the phone; survives deep sleep (not a power loss)
 RTC_DATA_ATTR bool    timeSet = false;
 RTC_DATA_ATTR int16_t tzOffMin = 0;   // JS getTimezoneOffset(): minutes behind UTC
+// v26 peek sleep: set when the box slept on a timer because the bus was still awake (key on/accessory)
+RTC_DATA_ATTR uint32_t peekMark = 0;
+const uint32_t PEEK_MARK = 0x9EE4B0B0;
 
 // ===================== performance timers =====================
 enum { T_WAIT, T_ARMED, T_RUN };
@@ -1300,13 +1306,10 @@ void pollTick(uint32_t now) {
 
   if (!alive) { waitIdx = -1; return; }                   // bus asleep: say nothing
   if (waitIdx >= 0) return;
-  if (state == S_RUN) {
-    if (now - pollDoneT >= POLL_GAP_MS && (fastPoll() || now - lastSend >= POLL_SLOT_MS)) sendRequest(nextPid());
-  } else if (now - lastSend >= IDLE_POLL_MS) {
-    static bool alt = false;
-    sendRequest(alt || bcRpmFresh() ? P_MON : P_RPM);
-    alt = !alt;
-  }
+  // Engine off (under ENGINE_ON_RPM for RUN_EXIT_MS): no polling at all, just listen (v26). Rpm comes
+  // from the 0x201 broadcast, so the box still sees the engine start. Code read/clear jobs (above) still run.
+  if (state == S_RUN && now - pollDoneT >= POLL_GAP_MS && (fastPoll() || now - lastSend >= POLL_SLOT_MS))
+    sendRequest(nextPid());
 }
 
 // ===================== IMU (LSM6DS3, raw registers, no library) =====================
@@ -1683,7 +1686,7 @@ void driveLoad() {
 
 void driveTick(uint32_t now) {
   if (cfg.demo) return;
-  bool running = fresh(P_RPM, 1000) && pv[P_RPM] > 400;
+  bool running = fresh(P_RPM, 1000) && pv[P_RPM] >= ENGINE_ON_RPM;
   if (!dActive) { if (running) driveStart(now); else return; }
   uint32_t dt = min(500UL, (unsigned long)(now - dLastT));
   if (dt < 100) return;                          // 10 Hz
@@ -2117,40 +2120,84 @@ void exitRun() {
   Serial.println("Engine off");
 }
 
-void goSleep() {
-  Serial.println("Bus quiet: deep sleep until CAN traffic");
+// peek = the bus is still awake (key on / accessory): wake on a timer every PEEK_MS instead of on CAN
+// traffic, which would wake the box straight back up. Otherwise wake on the first CAN bit as usual.
+void goSleep(bool peek) {
+  Serial.println(peek ? "Engine off 2 min, bus still awake: sleeping, checking every 20 s"
+                      : "Bus quiet: deep sleep until CAN traffic");
   driveEnd(millis());
   closeLog();
   capStop();
   strip.clear(); ledShow();
   delay(2);
-  // hold the strip data line low so the dark strip can't pick up noise while we sleep
-  pinMode(PIN_LED, OUTPUT); digitalWrite(PIN_LED, LOW);
-  gpio_hold_en((gpio_num_t)PIN_LED);
-  if (PIN_STRIP_PWR >= 0) { digitalWrite(PIN_STRIP_PWR, LOW); gpio_hold_en((gpio_num_t)PIN_STRIP_PWR); }
-  gpio_deep_sleep_hold_en();
   if (filesMode) {
     server.stop();
     WiFi.softAPdisconnect(true);
     WiFi.mode(WIFI_OFF);
   }
   canStop();
+  deepSleepNow(peek);
+}
+
+// Pins parked, wake source set, sleep. Also used straight from a peek check, before anything has started.
+void deepSleepNow(bool peek) {
+  // hold the strip data line low so the dark strip can't pick up noise while we sleep
+  pinMode(PIN_LED, OUTPUT); digitalWrite(PIN_LED, LOW);
+  gpio_hold_en((gpio_num_t)PIN_LED);
+  if (PIN_STRIP_PWR >= 0) { digitalWrite(PIN_STRIP_PWR, LOW); gpio_hold_en((gpio_num_t)PIN_STRIP_PWR); }
   pinMode(PIN_CAN_TX, OUTPUT);                 // keep the transceiver recessive while asleep:
   digitalWrite(PIN_CAN_TX, HIGH);              // a floating TX pin could hold the car's bus dominant
   gpio_hold_en((gpio_num_t)PIN_CAN_TX);
   gpio_deep_sleep_hold_en();
   pinMode(PIN_CAN_RX, INPUT);
-  esp_deep_sleep_enable_gpio_wakeup(1ULL << PIN_CAN_RX, ESP_GPIO_WAKEUP_GPIO_LOW);   // dominant bit = low
+  esp_sleep_disable_wakeup_source(ESP_SLEEP_WAKEUP_ALL);
+  peekMark = peek ? PEEK_MARK : 0;
+  if (peek) esp_sleep_enable_timer_wakeup((uint64_t)PEEK_MS * 1000);
+  else esp_deep_sleep_enable_gpio_wakeup(1ULL << PIN_CAN_RX, ESP_GPIO_WAKEUP_GPIO_LOW);   // dominant bit = low
   Serial.flush();
   digitalWrite(PIN_STATUS_LED, HIGH);  // status LED off
   pinMode(PIN_STATUS_LED, INPUT);      // released, not held: GPIO2 must float high at the next boot
   esp_deep_sleep_start();
 }
 
+// Timer wake from a peek sleep, first thing in setup(): listen (listen-only) for up to PEEK_LISTEN_MS.
+// Engine running -> return and boot normally. Bus quiet -> normal sleep, wake on CAN. Bus awake but
+// engine off -> peek sleep again. Bluetooth, WiFi, SD and the strip never start for a check.
+void peekBoot() {
+  gpio_hold_dis((gpio_num_t)PIN_CAN_TX);
+  pinMode(PIN_CAN_TX, OUTPUT);
+  digitalWrite(PIN_CAN_TX, HIGH);
+  int frames = 0;
+  bool rpmSeen = false;
+  uint16_t rpm = 0;
+  twai_general_config_t g = TWAI_GENERAL_CONFIG_DEFAULT((gpio_num_t)PIN_CAN_TX, (gpio_num_t)PIN_CAN_RX, TWAI_MODE_LISTEN_ONLY);
+  g.rx_queue_len = 32;
+  twai_timing_config_t t = TWAI_TIMING_CONFIG_500KBITS();
+  twai_filter_config_t f = TWAI_FILTER_CONFIG_ACCEPT_ALL();
+  if (twai_driver_install(&g, &t, &f) == ESP_OK) {
+    if (twai_start() == ESP_OK) {
+      uint32_t t0 = millis();
+      twai_message_t m;
+      while (!rpmSeen && millis() - t0 < PEEK_LISTEN_MS) {
+        if (twai_receive(&m, pdMS_TO_TICKS(20)) != ESP_OK) continue;
+        frames++;
+        if (m.identifier == 0x201 && !(m.flags & TWAI_MSG_FLAG_EXTD) && m.data_length_code >= 2) {
+          rpm = (m.data[0] << 8) | m.data[1];
+          rpmSeen = true;
+        }
+      }
+      twai_stop();
+    }
+    twai_driver_uninstall();
+  }
+  if (rpmSeen && rpm >= ENGINE_ON_RPM && rpm < 10000) { peekMark = 0; return; }   // engine running: full start
+  deepSleepNow(frames > 0);
+}
+
 void stateTick(uint32_t now) {
   if (cfg.demo) { if (state != S_RUN) enterRun(); return; }
   bool busAlive = lastRxFrame && now - lastRxFrame < 1000;
-  bool engineOn = fresh(P_RPM, 3000) && pv[P_RPM] > 400;
+  bool engineOn = fresh(P_RPM, 3000) && pv[P_RPM] >= ENGINE_ON_RPM;
   switch (state) {
     case S_LISTEN: if (busAlive) state = S_IDLE; break;
     case S_IDLE:   if (engineOn) enterRun(); break;
@@ -2162,10 +2209,15 @@ void stateTick(uint32_t now) {
 
   if (state == S_RUN || otaActive || job != J_NONE) return;
   if (!wokeFromSleep && now - bootMs < BOOT_HOLD_MS) return;      // bench / OTA grace after power-on
+  bool phone = lastStaSeen && now - lastStaSeen < 2000;              // phone on the hotspot
   uint32_t quiet = now - max(lastRxFrame, bootMs);
   uint32_t limit = (wokeFromSleep && !lastRxFrame) ? WAKE_LISTEN_MS : SLEEP_QUIET_MS;
-  if (now - lastStaSeen < 2000) limit = max(limit, PHONE_HOLD_MS);  // phone on the hotspot
-  if (quiet > limit) goSleep();
+  if (phone) limit = max(limit, PHONE_HOLD_MS);
+  if (quiet > limit) { goSleep(false); return; }
+  // v26: engine off 2 min (or never started since this wake), bus still awake: sleep anyway, with
+  // timer check-ins (a CAN wake would just wake the box straight back up)
+  if (!phone && now - max(lastRunning, bootMs) > ENGINE_OFF_SLEEP_MS)
+    goSleep(lastRxFrame && now - lastRxFrame < 1000);
 }
 
 // ===================== bench demo =====================
@@ -2811,6 +2863,7 @@ void setupServer() {
 
 // ===================== setup / loop =====================
 void setup() {
+  if (esp_sleep_get_wakeup_cause() == ESP_SLEEP_WAKEUP_TIMER && peekMark == PEEK_MARK) peekBoot();   // v26: returns only if the engine is running
   gpio_hold_dis((gpio_num_t)PIN_CAN_TX);
   pinMode(PIN_CAN_TX, OUTPUT);
   digitalWrite(PIN_CAN_TX, HIGH);       // transceiver recessive from the first instructions
@@ -2818,7 +2871,8 @@ void setup() {
   digitalWrite(PIN_STATUS_LED, LOW);   // status LED on: awake
   Serial.begin(115200);
   bootMs = millis();
-  wokeFromSleep = (esp_sleep_get_wakeup_cause() == ESP_SLEEP_WAKEUP_GPIO);
+  wokeFromSleep = (esp_sleep_get_wakeup_cause() == ESP_SLEEP_WAKEUP_GPIO ||
+                   esp_sleep_get_wakeup_cause() == ESP_SLEEP_WAKEUP_TIMER);   // timer = a peek check found the engine running
   esp_reset_reason_t rst = esp_reset_reason();
   bool switched = (rst == ESP_RST_SW) && (bootMark == FILES_MARK || bootMark == BT_MARK);
   filesMode = switched && bootMark == FILES_MARK;
@@ -2883,7 +2937,7 @@ void setup() {
 
   Serial.printf("\nESP-OBD " FW_VERSION " %s mode, %s | CAN %s%s | IMU %s | SD %s\n",
                 filesMode ? "Files" : "Bluetooth",
-                wokeFromSleep ? "woke on CAN" : switched ? "mode switch" : "power-on",
+                wokeFromSleep ? "woke from sleep" : switched ? "mode switch" : "power-on",
                 canUp ? "ok" : "FAIL", cfg.canTx ? "" : " (listen-only)", imuOk ? "ok" : "not found", sdOk ? "ok" : "no card");
 }
 

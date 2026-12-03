@@ -1,12 +1,12 @@
 # ESP-OBD — developer handoff (read this first in a new chat)
 
 Everything a new chat needs to keep building ESP-OBD exactly like the previous one. Kept current
-with every revision. Last updated: 2026-12-02, firmware v25, page v19.
+with every revision. Last updated: 2026-12-02, firmware v26, page v19.
 
 ## Current versions
 | Piece | Version | Where |
 |---|---|---|
-| Firmware | v25, `FW_VERSION "2026-12-02 v25"`, `CFG_VER 10` | project doc `claude/ESP-OBD_v25.ino` |
+| Firmware | v26, `FW_VERSION "2026-12-02 v26"`, `CFG_VER 10` | project doc `claude/ESP-OBD_v26.ino` |
 | WiFi files page | webpage.h v12 | project doc `claude/webpage.h` |
 | Phone gauge page | v19, `PAGE_VER '2026-12-02 v19'`, sw.js `CACHE 'esp-obd-v5'` | GitHub `veedeess/esp-obd` (GitHub Pages) |
 | Dev kit | this doc + `claude/devkit/*` | project docs, and mirrored in the repo's `dev/` folder |
@@ -72,7 +72,7 @@ I2C GPIO6/7 (mounted on a sloped panel, auto-leveled); SD SPI CS3 MOSI20 SCK8 MI
 status LED GPIO2 active-LOW. 12 V from DLC pin 16 via buck feeds board + strip (strip is always powered:
 parasitic draw is a known limit; the user's answer is the future C5 board). UltraGauge shares the bus on a splitter.
 
-## Firmware architecture (v25)
+## Firmware architecture (v26)
 - **Two boot modes** (BLE + WiFi don't fit in the C3's RAM together): Bluetooth mode (normal, ~80 KB free) and
   Files mode (hotspot ESP-OBD + web server + ArduinoOTA, BLE off, ~77 KB free). Switch via BLE route `/files`
   (RTC_NOINIT `bootMark`, software restart, phone clock kept). Back to BT when the phone leaves the WiFi (20 s),
@@ -87,7 +87,14 @@ parasitic draw is a known limit; the user's answer is the future C5 board). Ultr
 - **G-meter**: car sensor 0x090 primary, IMU fallback. IMU lateral sign fixed in v24 by migrating `flipZ` (the
   "Mounted upside down" checkbox now just sets the lateral sign; unchecked is correct for this box).
 - **Recording**: one `.rec` per Record (see format below). Drive summaries (NVS last 10 + drives.csv), shift
-  log (shifts.csv, `/shift`), performance timers, sunset auto-dim, deep sleep on 30 s of bus silence.
+  log (shifts.csv, `/shift`), performance timers, sunset auto-dim.
+- **Engine off / sleep (v26)**: engine on = rpm >= 500 (`ENGINE_ON_RPM`). Under it for 10 s (`RUN_EXIT_MS`) = engine
+  off: ALL polling stops (no idle RPM/MIL polling any more; code read/clear jobs still run). Sleep: 30 s of bus
+  silence -> deep sleep, wake on CAN (as before). Also engine off 2 min (`ENGINE_OFF_SLEEP_MS`, counted from the
+  last rpm >= 500 or from boot) -> deep sleep even if the bus is awake: then a "peek" sleep, timer wake every
+  20 s (`PEEK_MS`, RTC `peekMark`). `peekBoot()` runs first in setup(): listen-only up to 600 ms for 0x201;
+  rpm >= 500 -> normal boot; bus quiet -> normal CAN-wake sleep; bus awake, engine off -> peek again. BLE/WiFi/SD/strip
+  never start for a peek. Holds: 5 min after power-on, phone on the hotspot, a diag job running.
 - **Freshness**: `fresh(i)` with no age = 2 s (`FRESH_MS`), except volts = 8 s (`FRESH_VOLT_MS`, v25). Used by
   the live packet and the CSV rows, so both follow it. Explicit ages (`fresh(i, 500)` etc.) are unchanged.
 - **Settings**: `struct Config` saved as bytes in NVS. Append new fields at the end (older saves load with
@@ -144,6 +151,9 @@ steer_deg,steer_raw,yaw_raw,yaw2_raw,brkp_20f,brkp_212,map_kpa`. New columns go 
 - RMT LED sender (v23): flicker fix, see Strip.
 - flipZ migration (v24): IMU lateral fit -1.02 vs the car sensor in the Dec 1 recordings. (The signals doc's "needs a sign fix" note is done.)
 - MAP from 0x364 b1/2 (v24): matched PID 0B within 2 kPa (mean diff 0.2).
+- Engine-off sleep (v26, user's choice): 10 s under 500 rpm stops polling, 2 min sleeps even with the bus awake,
+  using timer peeks (a CAN wake would wake straight back up). Trade-off accepted: starting the engine from
+  key-on/accessory can take up to 20 s before gauges and strip come up; codes with key on/engine off get 2 min.
 - Volts max age 8 s (v25): with the UltraGauge on, PID 42 replies come every ~5.1 s (rec_2026-12-02_1447:
   3.2, 8.3, 13.4, 18.6 s), so the 2 s age blanked volts 3 s of every 5. Box still never polls while another
   tool is talking; this only holds the UltraGauge's last answer longer. Listen-only with no reply = NO TX as before.

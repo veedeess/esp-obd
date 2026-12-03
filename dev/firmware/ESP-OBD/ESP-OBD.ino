@@ -45,7 +45,7 @@
 #include "webpage.h"
 
 // ===================== names / network =====================
-#define FW_VERSION "2026-12-02 v26"
+#define FW_VERSION "2026-12-03 v27"
 #define HOSTNAME  "esp-obd"        // http://esp-obd.local, OTA port name
 #define AP_SSID   "ESP-OBD"
 #define AP_PASS   "your-password"  // WPA2, 8+ characters: set your own (public copy)
@@ -131,6 +131,8 @@ struct Config {
   float    lv[9]    = {1, 0, 0, 0, 1, 0, 0, 0, 1};   // IMU level rotation: board axes -> level axes
   // added v22
   uint8_t  stripOff = 0;         // 1 = strip dark (page header "Strip" button); stays off until turned back on
+  // added v27
+  uint8_t  tcAutoOff = 0;        // 1 = send "TC off" once per key cycle when the engine is running and TC is on
 } cfg;
 
 Preferences prefs;
@@ -287,6 +289,17 @@ float    steerDeg = 0;       // 0x080 b2-3: steering wheel angle, deg, + = left 
 uint16_t brkP20F = 0, brkP212 = 0;   // probable brake pressure: 0x20F b0-1, 0x212 b6-7 (raw; 0x212/100 = bar?)
 float    mapKpa = 0;                 // 0x364 b1 / 2 = MAP kPa, 33 Hz (confirmed Dec 1 vs PID 0B, within 2 kPa)
 uint32_t mapT = 0;
+// traction control (v27, confirmed Dec 3 recordings 1447 + 1507). Status works listen-only:
+//   0x212 b4 bit 0 = TC on (10 Hz), backed by 0x211 b5 (0x48 on, 0x00 off, 100 Hz; changes ~60 ms after a request).
+// The radio's menu asks with 0x1A1 (event only, no counter/checksum): a command, then all zeros 23 ms later.
+//   off: 0C 01 40 00 00 00 00 00     on: 08 02 80 00 00 00 00 00
+uint8_t  tc212 = 0, tc211 = 0;
+uint32_t tc212T = 0, tc211T = 0, radio1A1T = 0;
+const uint8_t TCR_IDLE = 0, TCR_CMD = 1, TCR_ZERO = 2, TCR_WAIT = 3;   // request steps
+uint8_t  tcrSt = TCR_IDLE, tcrTries = 0, tcrResult = 0, tcrCount = 0;  // result: 2 confirmed, 3 not accepted
+bool     tcrWant = false, tcrAuto = false, tcAutoDone = false;
+uint32_t tcrT = 0;
+char     tcMsg[48] = "";
 uint32_t brkP20FT = 0, brkP212T = 0;
 bool     clutchIn = false;   // clutch in (pedal switch, or PCM F if the switch is missing) while moving
 int8_t   prevGear = -1;      // last real gear before the clutch went in (0-4)
@@ -1214,8 +1227,13 @@ void canRx() {
       steerBT = now;
     } else if (id == 0x20F && m.data_length_code >= 2) {     // probable brake pressure
       brkP20F = (m.data[0] << 8) | m.data[1]; brkP20FT = now;
-    } else if (id == 0x212 && m.data_length_code >= 8) {     // probable brake pressure
+    } else if (id == 0x212 && m.data_length_code >= 8) {     // probable brake pressure; b4 bit 0 = TC on (v27)
       brkP212 = (m.data[6] << 8) | m.data[7]; brkP212T = now;
+      tc212 = m.data[4]; tc212T = now;
+    } else if (id == 0x211 && m.data_length_code >= 6) {     // ABS/ESC status: b5 0x48 = TC on, 0x00 = off (v27)
+      tc211 = m.data[5]; tc211T = now;
+    } else if (id == 0x1A1) {                                // the radio asking for a TC change (v27)
+      radio1A1T = now;
     } else if (id == 0x364 && m.data_length_code >= 2) {     // MAP, kPa
       mapKpa = m.data[1] / 2.0f; mapT = now;
     } else if (id == 0x073 && m.data_length_code >= 4) {     // probable sensor block: yaw?, lateral g?
@@ -1268,6 +1286,7 @@ void pollTick(uint32_t now) {
   }
 
   if (!cfg.canTx || canListen) return;                    // listen-only: never transmit
+  if (tcrSt == TCR_CMD || tcrSt == TCR_ZERO) return;       // a TC request pair is going out (v27)
 
   if (otherTool()) {                                       // UltraGauge etc. on the bus: stay silent,
     waitIdx = -1;                                          // just read the PCM's replies to it
@@ -1310,6 +1329,101 @@ void pollTick(uint32_t now) {
   // from the 0x201 broadcast, so the box still sees the engine start. Code read/clear jobs (above) still run.
   if (state == S_RUN && now - pollDoneT >= POLL_GAP_MS && (fastPoll() || now - lastSend >= POLL_SLOT_MS))
     sendRequest(nextPid());
+}
+
+// ===================== traction control (v27) =====================
+// Status from the ABS module's broadcasts (works listen-only). A change is asked for the same way the
+// radio's menu does it: 0x1A1 command, all zeros 23 ms later. CAN frames carry no sender, so the ABS
+// module can't tell the box from the radio. Needs Transmit on; allowed while the UltraGauge is active
+// (this isn't a PCM request). One retry, then "not accepted". Never sent while the radio is sending one.
+int8_t tcState() {                       // 1 on, 0 off, -1 unknown
+  uint32_t now = millis();
+  if (tc212T && now - tc212T < 1000) return tc212 & 1;
+  if (tc211T && now - tc211T < 500) return (tc211 & 0x48) ? 1 : 0;
+  return -1;
+}
+
+bool tcShows(bool on) {                  // either status signal already shows the wanted setting
+  uint32_t now = millis();
+  bool a = tc211T && now - tc211T < 500 && ((tc211 & 0x48) != 0) == on;
+  bool b = tc212T && now - tc212T < 1000 && (tc212 & 1) == on;
+  return a || b;
+}
+
+const char* tcBlocked() {                // why a request can't go out right now (nullptr = it can)
+  uint32_t now = millis();
+  if (cfg.demo) return "Demo data is on";
+  if (!cfg.canTx || canListen) return "Needs Transmit on (Log tab)";
+  if (!lastRxFrame || now - lastRxFrame > BUS_ALIVE_MS) return "Car is asleep";
+  if (job != J_NONE) return "Busy reading codes, try again";
+  if (radio1A1T && now - radio1A1T < 1000) return "The radio is changing TC right now";
+  if (tcrSt != TCR_IDLE) return "Already sending";
+  return nullptr;
+}
+
+bool tcRequest(bool on, bool autoReq) {
+  const char* why = tcBlocked();
+  if (why) { snprintf(tcMsg, sizeof tcMsg, "%s", why); return false; }
+  tcMsg[0] = 0;
+  tcrWant = on; tcrAuto = autoReq; tcrTries = 0; tcrSt = TCR_CMD; tcrT = millis();
+  return true;
+}
+
+void tcFinish(uint8_t result, const char* ev) {
+  tcrSt = TCR_IDLE; tcrResult = result; tcrCount++;
+  strncpy(tcMsg, ev, sizeof tcMsg - 1); tcMsg[sizeof tcMsg - 1] = 0;
+  recText(0x12, ev, strlen(ev));
+  Serial.println(ev);
+}
+
+void tcTick(uint32_t now) {
+  // Turn TC off at every start (Setup, default off): decided once per key cycle, the first time the engine
+  // runs with the TC status known. So a TC you turn back on mid-drive stays on. The ABS frames stopping
+  // for 3 s (key off) starts a new key cycle.
+  static uint32_t runT = 0;                              // engine running for 2 s: not while cranking
+  if (state != S_RUN) runT = 0; else if (!runT) runT = now ? now : 1;
+  if (tc212T && now - tc212T > 3000) tcAutoDone = false;
+  if (!tcAutoDone && tcrSt == TCR_IDLE && runT && now - runT > 2000 && tcState() >= 0) {
+    tcAutoDone = true;
+    if (cfg.tcAutoOff && tcState() == 1) tcRequest(false, true);
+  }
+  if (tcrSt == TCR_IDLE) return;
+  if (!cfg.canTx || canListen) { tcFinish(3, "TC request not accepted (Transmit went off)"); return; }
+  static const uint8_t OFF[8] = {0x0C, 0x01, 0x40, 0, 0, 0, 0, 0}, ON[8] = {0x08, 0x02, 0x80, 0, 0, 0, 0, 0}, ZERO[8] = {0};
+  switch (tcrSt) {
+    case TCR_CMD:                                          // command frame, once the last frame has gone out
+      if (txPendOn && now - tcrT < 100) return;
+      if (canTx8(0x1A1, tcrWant ? ON : OFF)) {
+        char ev[40];
+        snprintf(ev, sizeof ev, "TC %s sent%s%s", tcrWant ? "on" : "off", tcrAuto ? " (auto)" : "", tcrTries ? " (retry)" : "");
+        recText(0x12, ev, strlen(ev));
+        tcrT = now; tcrSt = TCR_ZERO;
+      } else if (now - tcrT > 200) tcFinish(3, "TC request not accepted (couldn't send)");
+      return;
+    case TCR_ZERO:                                         // all zeros 23 ms later, like the radio
+      if (now - tcrT < 23 || (txPendOn && now - tcrT < 60)) return;
+      canTx8(0x1A1, ZERO);
+      tcrT = now; tcrSt = TCR_WAIT;
+      return;
+    case TCR_WAIT:                                         // ABS answers in 0x211 ~60 ms, 0x212 ~150 ms
+      if (tcShows(tcrWant)) { tcFinish(2, tcrWant ? "TC confirmed on" : "TC confirmed off"); return; }
+      if (now - tcrT > 500) {
+        if (++tcrTries < 2 && !(radio1A1T && now - radio1A1T < 1000)) { tcrSt = TCR_CMD; tcrT = now; }
+        else tcFinish(3, "TC request not accepted");
+      }
+      return;
+  }
+}
+
+void handleTc() {                        // /tc?set=0|1 asks for a change; /tc alone = status
+  if (hasA("set")) {
+    if (!tcRequest(argA("set") == "1", false)) { reply(409, "text/plain", tcMsg); return; }
+  }
+  int8_t ts = tcState();
+  char b[120];
+  snprintf(b, sizeof b, "{\"tc\":%s,\"busy\":%d,\"msg\":\"%s\",\"auto\":%u}",
+           ts < 0 ? "null" : ts ? "1" : "0", tcrSt != TCR_IDLE, tcMsg, cfg.tcAutoOff);
+  reply(200, "application/json", b);
 }
 
 // ===================== IMU (LSM6DS3, raw registers, no library) =====================
@@ -2034,7 +2148,7 @@ bool sdMount() {
 const char LOG_COLS[] =
   "ms,rpm,mph,coolant_F,iat_F,adv_deg,tps_pct,load_pct,volts,stft_pct,ltft_pct,gear,lon_g,lat_g,mark,fl_mph,fr_mph,rl_mph,rr_mph,"
   "pedal_pct,gear_pcm,acc_car_lon,acc_car_lat,imu_lon,imu_lat,brake,clutch,steer_deg,steer_raw,yaw_raw,yaw2_raw,"
-  "brkp_20f,brkp_212,map_kpa";
+  "brkp_20f,brkp_212,map_kpa,tc_on";
 
 void openLog() {                         // starts a recording (.rec)
   if (logF || !sdMount()) return;
@@ -2104,6 +2218,7 @@ void logTick(uint32_t now) {
   col(ok(brkP20FT), ",%.0f", brkP20F);       // brake pressure? (0x20F b0-1)
   col(ok(brkP212T), ",%.0f", brkP212);       // brake pressure? (0x212 b6-7)
   col(ok(mapT), ",%.1f", mapKpa);            // MAP kPa (0x364 b1)
+  col(tcState() >= 0, ",%.0f", tcState());   // v27: traction control 1 on, 0 off (0x212 b4 bit 0)
   recText(0x10, line, n);
 }
 
@@ -2344,7 +2459,7 @@ void bleSendSome() {
 
 // live packet, little-endian. int16 fields: 0x8000 = no value.
 void blePutLive(uint32_t now) {
-  uint8_t b[64];
+  uint8_t b[72];
   int n = 0;
   auto i16 = [&](float v, float scale, bool ok) {
     int32_t x = ok ? (int32_t)lroundf(v * scale) : -32768;
@@ -2375,6 +2490,10 @@ void blePutLive(uint32_t now) {
   b[n++] = shCount & 255;              // v12: the page re-reads /shift when this changes
   i16(mapKpa, 10, mapT && now - mapT < 1000);              // v24: MAP kPa x10
   i16(brkP212, 1, brkP212T && now - brkP212T < 1000);      // v24: brake pressure? raw (page shows /100 as bar)
+  // v27, byte 63: bits 0-1 TC (0 unknown, 1 off, 2 on), bits 2-3 request (1 sending, 2 confirmed, 3 not
+  // accepted), bits 4-7 count of finished requests (the page shows each result once when this changes)
+  int8_t ts = tcState();
+  b[n++] = (ts < 0 ? 0 : ts ? 2 : 1) | ((tcrSt != TCR_IDLE ? 1 : tcrResult) << 2) | ((tcrCount & 15) << 4);
   bleQueue(1, b, n, true);
 }
 
@@ -2503,11 +2622,11 @@ String cfgJson() {
     "{\"rpmLo\":%u,\"rpmHi\":%u,\"shift\":%u,\"bri\":%u,\"briNight\":%u,\"night\":%u,\"flip\":%u,\"flash\":%u,\"dots\":%u,"
     "\"k\":[%.1f,%.1f,%.1f,%.1f,%.1f],\"fwd\":%u,\"flipZ\":%u,\"logHz\":%u,\"demo\":%u,"
     "\"autoDim\":%u,\"lat\":%.3f,\"lon\":%.3f,\"canTx\":%u,"
-    "\"motion\":%u,\"tachW\":%u,\"gearW\":%u,\"colors\":%u,\"tachCol\":\"#%06lx\",\"gearCol\":\"#%06lx\",\"stripOff\":%u}",
+    "\"motion\":%u,\"tachW\":%u,\"gearW\":%u,\"colors\":%u,\"tachCol\":\"#%06lx\",\"gearCol\":\"#%06lx\",\"stripOff\":%u,\"tcAuto\":%u}",
     cfg.rpmLo, cfg.rpmHi, cfg.shiftRpm, cfg.bri, cfg.briNight, cfg.night, cfg.flip, cfg.flash, cfg.dots,
     cfg.k[0], cfg.k[1], cfg.k[2], cfg.k[3], cfg.k[4], cfg.fwd, cfg.flipZ, cfg.logHz, cfg.demo,
     cfg.autoDim, cfg.lat, cfg.lon, cfg.canTx,
-    cfg.motion, cfg.tachW, cfg.gearW, cfg.colors, (unsigned long)cfg.tachCol, (unsigned long)cfg.gearCol, cfg.stripOff);
+    cfg.motion, cfg.tachW, cfg.gearW, cfg.colors, (unsigned long)cfg.tachCol, (unsigned long)cfg.gearCol, cfg.stripOff, cfg.tcAutoOff);
   return String(b);
 }
 
@@ -2534,6 +2653,7 @@ void handleSave() {
   cfg.gearW    = argInt("gearW", 1, 5, cfg.gearW);
   cfg.colors   = argInt("colors", 0, 1, cfg.colors);
   cfg.stripOff = argInt("stripOff", 0, 1, cfg.stripOff);
+  cfg.tcAutoOff = argInt("tcAuto", 0, 1, cfg.tcAutoOff);
   for (int n = 0; n < 2; n++) {                  // colors as "#rrggbb" (or "rrggbb")
     const char* key = n ? "gearCol" : "tachCol";
     if (!hasA(key)) continue;
@@ -2784,6 +2904,7 @@ const Route BLE_ROUTES[] = {
   {"/log", handleLogCmd}, {"/mark", handleMark}, {"/dtc", handleDtc}, {"/mods", handleMods},
   {"/canids", handleCanIds}, {"/cap", handleCap}, {"/selftest", handleSelfTest}, {"/time", handleTime},
   {"/shift", handleShift}, {"/drives", handleDrives}, {"/files", handleFiles},
+  {"/tc", handleTc},
 };
 
 String urlDecode(const char* s, size_t n) {
@@ -2988,6 +3109,7 @@ void loop() {
   capTick(now);
   idTick(now);
   stripTick(now);
+  tcTick(now);
   bleTick(now);
 
   static uint32_t fpsT = 0;

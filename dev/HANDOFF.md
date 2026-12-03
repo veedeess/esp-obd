@@ -1,14 +1,14 @@
 # ESP-OBD — developer handoff (read this first in a new chat)
 
 Everything a new chat needs to keep building ESP-OBD exactly like the previous one. Kept current
-with every revision. Last updated: 2026-12-02, firmware v26, page v19.
+with every revision. Last updated: 2026-12-03, firmware v27, page v20.
 
 ## Current versions
 | Piece | Version | Where |
 |---|---|---|
-| Firmware | v26, `FW_VERSION "2026-12-02 v26"`, `CFG_VER 10` | project doc `claude/ESP-OBD_v26.ino` |
+| Firmware | v27, `FW_VERSION "2026-12-03 v27"`, `CFG_VER 10` | project doc `claude/ESP-OBD_v27.ino` |
 | WiFi files page | webpage.h v12 | project doc `claude/webpage.h` |
-| Phone gauge page | v19, `PAGE_VER '2026-12-02 v19'`, sw.js `CACHE 'esp-obd-v5'` | GitHub `veedeess/esp-obd` (GitHub Pages) |
+| Phone gauge page | v20, `PAGE_VER '2026-12-03 v20'`, sw.js `CACHE 'esp-obd-v6'` | GitHub `veedeess/esp-obd` (GitHub Pages) |
 | Dev kit | this doc + `claude/devkit/*` | project docs, and mirrored in the repo's `dev/` folder |
 | Preview artifact | page + fake box | https://claude.ai/artifact/95QqagT5o7ruXzRcCDEaZq (republish to the same URL) |
 
@@ -72,7 +72,7 @@ I2C GPIO6/7 (mounted on a sloped panel, auto-leveled); SD SPI CS3 MOSI20 SCK8 MI
 status LED GPIO2 active-LOW. 12 V from DLC pin 16 via buck feeds board + strip (strip is always powered:
 parasitic draw is a known limit; the user's answer is the future C5 board). UltraGauge shares the bus on a splitter.
 
-## Firmware architecture (v26)
+## Firmware architecture (v27)
 - **Two boot modes** (BLE + WiFi don't fit in the C3's RAM together): Bluetooth mode (normal, ~80 KB free) and
   Files mode (hotspot ESP-OBD + web server + ArduinoOTA, BLE off, ~77 KB free). Switch via BLE route `/files`
   (RTC_NOINIT `bootMark`, software restart, phone clock kept). Back to BT when the phone leaves the WiFi (20 s),
@@ -88,6 +88,13 @@ parasitic draw is a known limit; the user's answer is the future C5 board). Ultr
   "Mounted upside down" checkbox now just sets the lateral sign; unchecked is correct for this box).
 - **Recording**: one `.rec` per Record (see format below). Drive summaries (NVS last 10 + drives.csv), shift
   log (shifts.csv, `/shift`), performance timers, sunset auto-dim.
+- **Traction control (v27)**: status from 0x212 b4 bit 0 (backed by 0x211 b5 & 0x48), works listen-only. `/tc?set=0|1`
+  sends the radio's request (0x1A1 cmd, zeros 23 ms later) if Transmit is on, the bus is awake, no diag job, and no
+  radio 0x1A1 in the last 1 s; allowed with the UltraGauge active (not a PCM request). Polling pauses while the pair
+  goes out. Confirm = 0x211 or 0x212 shows the wanted state within 500 ms; one retry, then "not accepted". Events
+  "TC off sent" / "TC confirmed off" / "TC request not accepted" go in the recording. `cfg.tcAutoOff` (Setup
+  "Turn TC off at every start", default 0): decided once per key cycle, 2 s after RUN with TC status known; key
+  cycle = 0x212 stale 3 s. Untested in the car as of v27.
 - **Engine off / sleep (v26)**: engine on = rpm >= 500 (`ENGINE_ON_RPM`). Under it for 10 s (`RUN_EXIT_MS`) = engine
   off: ALL polling stops (no idle RPM/MIL polling any more; code read/clear jobs still run). Sleep: 30 s of bus
   silence -> deep sleep, wake on CAN (as before). Also engine off 2 min (`ENGINE_OFF_SLEEP_MS`, counted from the
@@ -104,10 +111,10 @@ parasitic draw is a known limit; the user's answer is the future C5 board). Ultr
 Notifications on BLE_TX: `[kind][flags][payload]`, flags 0x40 first / 0x80 last fragment, low 6 bits = seq.
 Kinds: 1 live (binary, 20 Hz), 2 strip pixels (RGB x 60), 3 reply `"<id> <code> <body>"`, 4 info JSON (1 Hz).
 Requests written to BLE_RX: `"<id> <path>?<query>"`. Routes (also served over WiFi): `/cfg /save /zero /t0 /log
-/mark /dtc /mods /canids /cap /selftest /time /shift /drives /files`. The page's `BLE_API` set must list them.
+/mark /dtc /mods /canids /cap /selftest /time /shift /drives /files /tc`. The page's `BLE_API` set must list them.
 WiFi-only: `/ /status /bt /fw /logs /dl /del`.
 
-Live packet (little-endian, int16 0x8000 = no value), 63 bytes:
+Live packet (little-endian, int16 0x8000 = no value), 64 bytes:
 - bytes 0-51, 26 int16 (value x scale): rpm 1, mph 10, ect 1, iat 1, adv 10, tps 1, load 1, volt 100, stft 10,
   ltft 10, lon_g 1000, lat_g 1000, t30 100, t60 100, best60 100, t8 100, trap8 1, r35 100, r57 100, b60ft 1,
   b60s 100, sun 10, dim 100, log_s 1, fps 1, bus_err 1
@@ -115,6 +122,8 @@ Live packet (little-endian, int16 0x8000 = no value), 63 bytes:
   (bit 0 MIL, 1 MIL known, 2 listen-only, 3 other tool, 4 rpm broadcast fresh, 5 cap, 6 SD, 7 IMU, 8 demo,
   9 night, 10 clock set, 11 diag job, 12 recording, 13 clutch in, 14 brake, 15 G from car sensor)
 - 58 shift count u8, 59-60 MAP kPa x10 (v24), 61-62 brake pressure raw (v24; page shows /100 as "bar", unverified)
+- 63 traction control (v27): bits 0-1 TC (0 unknown, 1 off, 2 on), bits 2-3 request (1 sending, 2 confirmed,
+  3 not accepted), bits 4-7 finished-request count (page toasts each result once)
 
 ## .rec recording format
 `"ESPOBDR1"`, u32 header length, header text (key=value: format, fw, start_unix, tz_offset_min, can_mode, log_hz,
@@ -123,7 +132,7 @@ time_unit_us=10, columns=..., settings=<cfg JSON>), then records `[type u8][t u3
 0x10 decoded CSV row `[len u16][text]`, 0x11 mark `[n u16]`, 0x12 note `[len u16][text]`, 0x13 clock `[unix u32][us u32]`.
 CSV columns (v24): `ms,rpm,mph,coolant_F,iat_F,adv_deg,tps_pct,load_pct,volts,stft_pct,ltft_pct,gear,lon_g,lat_g,
 mark,fl_mph,fr_mph,rl_mph,rr_mph,pedal_pct,gear_pcm,acc_car_lon,acc_car_lat,imu_lon,imu_lat,brake,clutch,
-steer_deg,steer_raw,yaw_raw,yaw2_raw,brkp_20f,brkp_212,map_kpa`. New columns go at the end.
+steer_deg,steer_raw,yaw_raw,yaw2_raw,brkp_20f,brkp_212,map_kpa,tc_on` (tc_on v27). New columns go at the end.
 
 ## Phone page notes
 - Gauges canvas: 320 x 300 virtual px, uppercase 5x7 font only (digits, A-Z, `- . % / °`). Row 4: MAP (kPa +
@@ -139,6 +148,8 @@ steer_deg,steer_raw,yaw_raw,yaw2_raw,brkp_20f,brkp_212,map_kpa`. New columns go 
   at the shift point), big MPH, gear box (lit amber at shift), CHECK/BRAKE/SHIFT/LISTEN words, 7 bar graphs
   (COOL IAT VOLT ADV THR VAC BRK). Polled values with Transmit off show NO TX, never stale numbers. Setup >
   Gauge look picker, or swipe sideways on the gauges. Colorblind rule: every state has a word or shape too.
+- TC (v20): Gauges tab bar "Traction control ON/OFF" + Turn TC off/on button (v27 firmware only); TC OFF tag on the
+  8-bit panel (RPM box), lamp on Analog, telltale on Retro VFD. Setup > Traction control has the auto-off checkbox.
 - Strip button in the header shows only while connected (no room next to Connect).
 - Files mode: Log tab "Switch box to WiFi" (confirm if engine running or recording).
 - Fake box (`devkit/fakebox.js`): replaces Web Bluetooth; hooks `FAKEBOX.log` (requests seen), `.filesMs`,
@@ -151,6 +162,8 @@ steer_deg,steer_raw,yaw_raw,yaw2_raw,brkp_20f,brkp_212,map_kpa`. New columns go 
 - RMT LED sender (v23): flicker fix, see Strip.
 - flipZ migration (v24): IMU lateral fit -1.02 vs the car sensor in the Dec 1 recordings. (The signals doc's "needs a sign fix" note is done.)
 - MAP from 0x364 b1/2 (v24): matched PID 0B within 2 kPa (mean diff 0.2).
+- TC from the box (v27): copies the radio's 0x1A1 request exactly (no counter/checksum, identical across 6 presses
+  in 1447 + 1507). Auto-off decided once per key cycle so a mid-drive manual TC-on is respected.
 - Engine-off sleep (v26, user's choice): 10 s under 500 rpm stops polling, 2 min sleeps even with the bus awake,
   using timer peeks (a CAN wake would wake straight back up). Trade-off accepted: starting the engine from
   key-on/accessory can take up to 20 s before gauges and strip come up; codes with key on/engine off get 2 min.

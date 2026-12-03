@@ -139,6 +139,8 @@
   <div class="tab on" id="tab-gauges">
     <canvas id="lcd" aria-label="Gauges"></canvas>
     <canvas id="tcv" aria-label="Gauges" hidden></canvas>
+    <div class="bar" id="tcBar" hidden><span class="grow" id="tcTxt">Traction control</span>
+      <button type="button" id="tcBtn">Turn TC off</button></div>
     <p class="hint" id="txHint" hidden>Listen-only: advance and volts need Transmit on (Log tab). Everything else comes from the car's own broadcasts.</p>
   </div>
 
@@ -304,6 +306,12 @@
         <button type="button" id="zeroBtn">Zero sensor</button></div>
     </details>
 
+    <details class="sec" data-sec="tc">
+      <summary>Traction control</summary>
+      <label class="row"><span>Turn TC off at every start</span><input type="checkbox" data-k="tcAuto"></label>
+      <p class="hint">Once per key cycle, 2 s after the engine starts, if TC is on the box asks for TC off the same way the radio's menu does. If you turn TC back on during the drive, it stays on. Needs Transmit on (Log tab). Leave this off until the TC button on the Gauges tab has worked in your car. Needs box firmware v27.</p>
+    </details>
+
     <details class="sec" data-sec="bench">
       <summary>Bench &amp; system</summary>
       <label class="row"><span>Demo data</span><input type="checkbox" data-k="demo"></label>
@@ -452,6 +460,12 @@ function renderPanel(p, vals, advance) {
     drawText(p, b.label, b.x + 5, b.y + 5, LABEL_SCALE, ntx ? '#5c5c5c' : WHITE);
     if (ntx) drawText(p, 'NEEDS TX', b.x + b.w - PAD_R - textWidth('NEEDS TX', 2), b.y + b.h - b.padB - 14, 2, '#8c8c8c');
     else if (b.tmpl) drawValue(p, b, vals[b.key], advance);
+  }
+  // traction control off: amber tag with the words, top right of the RPM box (v27 firmware)
+  if (p === gauges && D.tc === 0 && Date.now() - lastMsg < 1500) {
+    const tw = textWidth('TC OFF', 2), tx = 136 - 6 - tw - 8;
+    fr(p, tx, 4, tw + 8, 20, '#ffb000');
+    drawText(p, 'TC OFF', tx + 4, 7, 2, BLACK);
   }
   // brake light: a solid tag with the word, top right of the MPH box
   if (p === gauges && D.brake && Date.now() - lastMsg < 1500) {
@@ -793,6 +807,7 @@ function anDraw(c, dt, ts, L, sw) {
   // warning lamps: the word is the signal, the color is extra
   anLamp(c, 8, 8, 66, 22, 'CHECK', L && D.mil, '#ffb000', '#000');
   anLamp(c, 286, 8, 66, 22, 'BRAKE', L && D.brake, '#e0281e', '#fff');
+  if (D.tc != null || !L) anLamp(c, 8, 34, 66, 22, 'TC OFF', L && D.tc === 0, '#ffb000', '#000');
 
   // needles last, on top
   anNeedle(c, T, needle('tach', fr(D.rpm, 0, 8000), dt, 26, 0.72), 0.86);
@@ -812,7 +827,7 @@ const VN = 40;                                         // tach segments, 200 rpm
 const VRED = Math.round(6500 / 200);                   // first redline segment
 const vx = t => 16 + 326 * t, ve = t => 1 - (1 - t) * (1 - t);
 const vyb = t => 170 - 104 * ve(t), vth = t => 20 + 30 * t;
-const VTT = [['CHECK', 16, 12], ['BRAKE', 84, 12], ['SHIFT', 16, 38], ['LISTEN', 84, 38]];
+const VTT = [['CHECK', 16, 12], ['BRAKE', 84, 12], ['SHIFT', 16, 38], ['LISTEN', 84, 38], ['TC OFF', 16, 64]];
 const VBARS = [
   { k: 'ect', lab: 'COOL', lo: 100, hi: 260, warn: 230, fmt: v => num(v) },
   { k: 'iat', lab: 'IAT', lo: -20, hi: 140, fmt: v => num(v) },
@@ -962,7 +977,7 @@ function vfDraw(c, dt, ts, L, sw) {
   vfDigit(gp, has(D.gear) && D.gear > 0 ? String(D.gear) : '-', 265, 222, 52, 100, 12);
 
   // warning words
-  const on = { CHECK: L && D.mil, BRAKE: L && D.brake, SHIFT: shift, LISTEN: L && D.lo };
+  const on = { CHECK: L && D.mil, BRAKE: L && D.brake, SHIFT: shift, LISTEN: L && D.lo, 'TC OFF': L && D.tc === 0 };
   for (const [s, x, y] of VTT) if (on[s]) {
     const P = s === 'LISTEN' ? C1 : A1;
     vfBox(P, x, y, 60, 20); vfText(P, s, x + 30 - vfTW(s, 1.4) / 2, y + 5, 1.4);
@@ -1075,7 +1090,31 @@ function drawStrip() {
 }
 
 /* ================= live data ================= */
+// Traction control (v27 firmware): status line + button on the Gauges tab, and each request's result once.
+let tcSeenN = null;
+function tcShow(j) {
+  const live = BT.state === 'on' && j.tc != null;
+  $('#tcBar').hidden = !live;
+  if (!live) return;
+  const busy = j.tcReq === 1;
+  $('#tcTxt').textContent = 'Traction control ' + (j.tc ? 'ON' : 'OFF') + (busy ? ', sending…' : '');
+  $('#tcBtn').textContent = j.tc ? 'Turn TC off' : 'Turn TC on';
+  $('#tcBtn').disabled = busy;
+  if (j.tcN != null && tcSeenN != null && j.tcN !== tcSeenN)
+    toast(j.tcReq === 2 ? 'TC confirmed ' + (j.tc ? 'on' : 'off') : j.tcReq === 3 ? 'TC request not accepted' : 'TC request done');
+  tcSeenN = j.tcN;
+}
+$('#tcBtn').addEventListener('click', async () => {
+  if (D.lo) { toast('Needs Transmit on (Log tab)'); return; }
+  const on = D.tc ? 0 : 1;
+  try {
+    const r = await fetch('/tc?set=' + on);
+    toast(r.ok ? `TC ${on ? 'on' : 'off'} sent` : await r.text());
+  } catch (e) { toast('Not sent: no connection'); }
+});
+
 function onData(j) {
+  tcShow(j);
   if (j.lat != null) {
     trail.push([j.lat, j.lon]);
     if (trail.length > 40) trail.shift();
@@ -1118,12 +1157,12 @@ function statusLine() {
 // characteristic. Every notification is [kind][flags][payload], flags 0x40 first piece,
 // 0x80 last piece, low 6 bits a running piece number. Kinds: 1 live data, 2 strip pixels,
 // 3 reply "<id> <code> <body>", 4 box info JSON.
-const PAGE_VER = '2026-12-02 v19';
+const PAGE_VER = '2026-12-03 v20';
 const BLE_NAME = 'ESP-OBD';
 const BLE_SVC = '251bd19c-5681-4e39-a7d2-a72479e263ed';
 const BLE_TX  = '9e4e5595-8349-4640-8bad-6d1fff01095c';   // box -> phone
 const BLE_RX  = '27ea4118-58eb-4fab-bd3b-70998e5e898f';   // phone -> box
-const BLE_API = new Set(['/cfg', '/save', '/zero', '/t0', '/log', '/mark', '/dtc', '/mods', '/canids', '/cap', '/selftest', '/time', '/shift', '/drives', '/files']);
+const BLE_API = new Set(['/cfg', '/save', '/zero', '/t0', '/log', '/mark', '/dtc', '/mods', '/canids', '/cap', '/selftest', '/time', '/shift', '/drives', '/files', '/tc']);
 
 // state: idle | connecting | pairing | on
 const BT = { dev: null, tx: null, rx: null, state: 'idle', id: 0, wait: new Map(), bufs: {},
@@ -1173,6 +1212,7 @@ function btFailAll() {
   BT.bufs = {};
   BT.wq = Promise.resolve();
   lastMsg = 0;                       // gauges show 'no connection' straight away
+  $('#tcBar').hidden = true; tcSeenN = null;
 }
 
 /* ---- incoming: reassemble pieces per kind ---- */
@@ -1228,6 +1268,12 @@ function decodeLive(m) {
     j.map = a === -32768 ? null : a / 10;
     j.bp = b === -32768 ? null : b / 100;       // bar, unverified scale
   }
+  if (m.length >= 64) {                         // v27 firmware: traction control
+    const t = dv.getUint8(63);
+    j.tc = [null, 0, 1, null][t & 3];           // 1 on, 0 off, null unknown
+    j.tcReq = (t >> 2) & 3;                     // 1 sending, 2 confirmed, 3 not accepted
+    j.tcN = t >> 4;                             // finished requests (each result shown once)
+  } else j.tc = j.tcReq = j.tcN = null;
   return j;
 }
 

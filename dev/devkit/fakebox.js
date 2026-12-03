@@ -1,10 +1,11 @@
 /* ===== PREVIEW ONLY: a fake ESP-OBD so the page runs with no box attached ===== */
 const CFG = { rpmLo: 1000, rpmHi: 6500, shift: 6200, bri: 40, briNight: 6, night: 0, flip: 0, flash: 1, dots: 1,
   k: [240, 122, 76, 56, 45], fwd: 0, flipZ: 0, logHz: 10, demo: 1, autoDim: 1, lat: 42.73, lon: -84.55, canTx: 0,
-  motion: 0, tachW: 1, gearW: 1, colors: 0, tachCol: '#ffffff', gearCol: '#ff0000', stripOff: 0 };
+  motion: 0, tachW: 1, gearW: 1, colors: 0, tachCol: '#ffffff', gearCol: '#ff0000', stripOff: 0, tcAuto: 0 };
 const S = { mph: 0, g: 0, phase: 0, phaseT: 0, last: performance.now(), lon: 0, lat: 0 };
 const DTC = { stored: ['P0133'], pending: ['P0171'], perm: [], mil: 1, busyUntil: 0, res: null, msg: '' };
 let LAST = null;
+const TC = { on: 1, req: 0, n: 0 };        // v27 traction control: 1 on; req 1 sending, 2 confirmed, 3 not accepted
 
 function simGear(rpm, mph) {
   if (mph < 8 || rpm < 600) return 0;
@@ -206,6 +207,15 @@ const fakeApi = async (url, opt = {}) => {
     return reply(CFG);
   }
   if (path === '/cfg') return reply(CFG);
+  if (path === '/tc') {                              // v27: a request flips TC ~150 ms later, like the ABS module
+    if (q.has('set')) {
+      if (!CFG.canTx) return reply('Needs Transmit on (Log tab)', false);
+      if (TC.req === 1) return reply('Already sending', false);
+      const want = +q.get('set'); TC.req = 1;
+      setTimeout(() => { TC.on = want; TC.req = 2; TC.n++; }, 150);
+    }
+    return reply({ tc: TC.on, busy: TC.req === 1 ? 1 : 0, msg: '', auto: CFG.tcAuto });
+  }
   if (path === '/log') {
     const on = q.get('on') === '1';
     if (on && !REC.on) { REC.on = true; REC.n++; REC.start = performance.now(); REC.marks = 0; }
@@ -334,7 +344,7 @@ const fakeApi = async (url, opt = {}) => {
     }
   }
   function live(L) {
-    const b = new DataView(new ArrayBuffer(63)); let o = 0;
+    const b = new DataView(new ArrayBuffer(64)); let o = 0;
     const i16 = (v, sc) => { b.setInt16(o, v == null ? -32768 : Math.max(-32767, Math.min(32767, Math.round(v * sc))), true); o += 2; };
     [['rpm', 1], ['mph', 10], ['ect', 1], ['iat', 1], ['adv', 10], ['tps', 1], ['load', 1], ['volt', 100], ['stft', 10], ['ltft', 10],
      ['lon', 1000], ['lat', 1000], ['t30', 100], ['t60', 100], ['b60', 100], ['t8', 100], ['trap8', 1], ['r35', 100], ['r57', 100],
@@ -347,6 +357,7 @@ const fakeApi = async (url, opt = {}) => {
     const brk = L.lon < -0.15;                       // fake MAP: vacuum at cruise, near outside at full throttle
     i16(L.rpm > 300 ? 28 + (L.tps || 0) * 0.68 : 98.6, 10);
     i16(brk ? Math.min(90, -L.lon * 160) : 0, 100);
+    b.setUint8(o++, (TC.on ? 2 : 1) | (TC.req << 2) | ((TC.n & 15) << 4));   // v27: traction control
     return new Uint8Array(b.buffer);
   }
   // fake shift log: when the simulated gear goes up, make a shift shaped like the captured 1-2

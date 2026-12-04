@@ -188,7 +188,7 @@
     </section>
     <section>
       <h2 class="qh">Recent drives <button type="button" class="qbtn" data-q="hDrives" aria-label="Explain">?</button></h2>
-      <p class="help" id="hDrives" hidden>A drive runs from engine start until the engine has been off for 2 minutes (or the box sleeps). Drives under 30 s of engine running aren't kept. The last 10 are kept on the box, and every drive is added to drives.csv on the card.</p>
+      <p class="help" id="hDrives" hidden>A drive runs from releasing the hand brake until you pull it again (box firmware v30). If the hand brake signal isn't there, it runs from engine start until the engine has been off for 2 minutes. The box going to sleep also ends one. Drives under 30 s of engine running aren't kept. The last 10 are kept on the box, and every drive is added to drives.csv on the card.</p>
       <p class="hint" id="trLast" hidden></p>
       <div id="trList"></div>
     </section>
@@ -1169,7 +1169,7 @@ function statusLine() {
 // characteristic. Every notification is [kind][flags][payload], flags 0x40 first piece,
 // 0x80 last piece, low 6 bits a running piece number. Kinds: 1 live data, 2 strip pixels,
 // 3 reply "<id> <code> <body>", 4 box info JSON.
-const PAGE_VER = '2026-12-03 v22';
+const PAGE_VER = '2026-12-04 v23';
 const BLE_NAME = 'ESP-OBD';
 const BLE_SVC = '251bd19c-5681-4e39-a7d2-a72479e263ed';
 const BLE_TX  = '9e4e5595-8349-4640-8bad-6d1fff01095c';   // box -> phone
@@ -1192,13 +1192,14 @@ function btStatus() {
 }
 
 /* ---- requests: fetch() for the box's paths goes over Bluetooth ---- */
+const BIG_REPLY = new Set(['/drives', '/shift', '/logs', '/del', '/canids', '/mods']);   // several KB: wait longer
 const netFetch = window.fetch.bind(window);
 window.fetch = (url, opt = {}) => {
   const u = String(url), path = u.split('?')[0];
   if (!BLE_API.has(path)) return netFetch(url, opt);
   let q = u.includes('?') ? u.slice(u.indexOf('?') + 1) : '';
   if (opt.body != null) q = (q ? q + '&' : '') + String(opt.body);      // POST form -> query
-  return btRequest(path + (q ? '?' + q : ''), path === '/selftest' ? 15000 : 6000);
+  return btRequest(path + (q ? '?' + q : ''), path === '/selftest' || BIG_REPLY.has(path) ? 15000 : 6000);
 };
 
 function btRequest(req, ms) {
@@ -1606,6 +1607,8 @@ function fillSys() {
   const on = BT.state === 'on';
   const rows = [
     ['Bluetooth', on ? `connected${D.mtu ? ', packet ' + D.mtu : ''}` : 'not connected'],
+    ...(on && D.bt ? [['Bluetooth sending', `busy ${D.bt[0]}, dropped ${D.bt[1]}` +
+      (D.bt[2] ? `, last big reply ${(D.bt[2] / 1024).toFixed(1)} KB in ${D.bt[3]} ms` : ', no big reply yet')]] : []),
     ['Auto-connect', btAutoOk() ? 'on' : 'needs Chrome flag (see below)'],
     ['Box WiFi', on ? (D.files ? `off until Switch box to WiFi (Setup, Files & firmware): ${D.ssid || 'ESP-OBD'}, ${D.ip || '192.168.4.1'}` : `${D.ssid || '—'}, ${D.ip || '—'}, ${D.cli ?? 0} joined`) : '—'],
     ['Name', D.host || '—'], ['Bus', on ? (D.fps ?? 0) + ' frames/s' : '—'],
@@ -2086,7 +2089,7 @@ async function tripsLoad() {
     const j = await (await fetch('/drives')).json();
     $('#trCur').innerHTML = j.cur
       ? `<p class="hint">Started ${trWhen(j.cur.t)}. Updates every few seconds.</p>` + trHtml(j.cur)
-      : '<p class="hint">No drive right now. One starts when the engine runs.</p>';
+      : `<p class="hint">No drive right now. ${j.mode === 'hb' ? 'One starts when you release the hand brake.' : 'One starts when the engine runs.'}</p>`;
     const open = new Set([...document.querySelectorAll('#trList details[open]')].map(e => e.dataset.t));
     $('#trList').innerHTML = j.list.length ? j.list.map(d =>
       `<details class="trD" data-t="${d.t}-${d.d}"${open.has(`${d.t}-${d.d}`) ? ' open' : ''}><summary>` +

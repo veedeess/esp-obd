@@ -332,7 +332,7 @@ const fakeApi = async (url, opt = {}) => {
     if (!ready()) { FB.q = []; return; }
     for (let sent = 0; sent < 24 && FB.q.length; sent++) {
       let k = FB.q.findIndex(m => m.kind === 1); if (k < 0) k = 0;
-      const m = FB.q[k], room = Math.max(FB.mtu, 23) - 5;
+      const m = FB.q[k], room = Math.min(240, Math.max(FB.mtu, 23) - 5);   // same 240-byte cap as firmware v30
       const n = Math.min(room, m.data.length - m.off), last = m.off + n >= m.data.length;
       const buf = new Uint8Array(n + 2);
       buf[0] = m.kind; buf[1] = (m.frag & 0x3F) | (m.off === 0 ? 0x40 : 0) | (last ? 0x80 : 0);
@@ -399,7 +399,7 @@ const fakeApi = async (url, opt = {}) => {
       gs: [40, 160, 420, 520, Math.round(d * 0.3)], sh: 38 + h, em: 201, ea: 194, im: 81, ia: 70, gf: 280, gb: -460, gl: 380, hs: 1,
       pm: 100, wot: 9, ca: 1120, cb: 760, cw: 1680, dr: 1460, ht: 2 });
     return { n: 3, cur, list: [past(3, 14.2, 1520, 63), past(26, 31.7, 2810, 74), past(50, 6.3, 840, 48)],
-      last: 'Kept: 14.2 mi, 25 min. Ended by the box going to sleep.' };
+      last: 'Kept: 14.2 mi, 25 min. Ended by the hand brake.', mode: 'hb', hb: 0 };
   }
   let tL = 0, tP = 0, tI = 0;
   async function loop() {
@@ -453,7 +453,7 @@ const fakeApi = async (url, opt = {}) => {
       }
       if (now - tI >= 1000) {
         tI = now; const L = FB.L || sim();
-        queue(4, new TextEncoder().encode(JSON.stringify({ log: L.log, mode: 'Bluetooth', ssid: 'ESP-OBD', ip: '192.168.4.1', host: 'esp-obd.local', cli: 0, fw: '2026-11-30 v9', mtu: FB.mtu, files: 1 })), true);
+        queue(4, new TextEncoder().encode(JSON.stringify({ log: L.log, mode: 'Bluetooth', ssid: 'ESP-OBD', ip: '192.168.4.1', host: 'esp-obd.local', cli: 0, fw: '2026-11-30 v9', mtu: FB.mtu, files: 1, bt: [3, 0, 4900, 180] })), true);
       }
     }
     sendSome();

@@ -45,7 +45,7 @@
 #include "webpage.h"
 
 // ===================== names / network =====================
-#define FW_VERSION "2026-12-03 v29"
+#define FW_VERSION "2026-12-04 v30"
 #define HOSTNAME  "esp-obd"        // http://esp-obd.local, OTA port name
 #define AP_SSID   "ESP-OBD"
 #define AP_PASS   "your-password"  // WPA2, 8+ characters: set your own (public copy)
@@ -169,7 +169,7 @@ struct CapItem { twai_message_t m; uint32_t tHi, tLo; bool own; };   // stamp: e
 //   kind 5 file data for a Bluetooth download (v28): [u32 byte offset][up to DL_CHUNK bytes]
 // Requests are written to BLE_RX as "<id> <path>?<query>", the same paths as the HTTP API.
 struct BleReq { char s[256]; };
-struct BleOut { uint8_t kind; std::string data; size_t off; uint8_t frag; };
+struct BleOut { uint8_t kind; std::string data; size_t off; uint8_t frag; uint32_t t0; };   // t0: when queued (v30)
 struct Route  { const char* path; void (*fn)(); };
 struct DriveSum {            // one drive, key on to key off (v18). Saved in NVS (last 10) and drives.csv.
   uint32_t start;            // unix time at engine start (0 = clock never set)
@@ -189,7 +189,12 @@ QueueHandle_t         bleReqQ;
 volatile uint16_t     bleConn = 0xFFFF;     // no connection
 volatile uint16_t     bleMtu = 23;
 volatile bool         bleSubbed = false, bleSecure = false;
-BleOut                bleOutQ[8];
+const int             BLE_QMAX = 12;          // v30: was 8
+const size_t          BLE_FRAG = 240;         // v30: max bytes per notification after the 2-byte header. 514-byte
+                                              // pieces took 3 of NimBLE's 12 small buffers each and big replies
+                                              // (drives, shift chart, file list) never arrived. 242 fits one.
+BleOut                bleOutQ[BLE_QMAX];
+uint32_t              bleBusyN = 0, bleDropN = 0, bleBigBytes = 0, bleBigMs = 0;   // v30 counters for the page
 int                   bleOutN = 0;
 // request context, so the same handlers answer over WiFi and over Bluetooth
 bool   bleReq = false;
@@ -290,6 +295,8 @@ float    steerDeg = 0;       // 0x080 b2-3: steering wheel angle, deg, + = left 
 uint16_t brkP20F = 0, brkP212 = 0;   // probable brake pressure: 0x20F b0-1, 0x212 b6-7 (raw; 0x212/100 = bar?)
 float    mapKpa = 0;                 // 0x364 b1 / 2 = MAP kPa, 33 Hz (confirmed Dec 1 vs PID 0B, within 2 kPa)
 uint32_t mapT = 0;
+uint8_t  hbRaw = 0;                  // v30: 0x433 b3 bit 0 = parking (hand) brake applied (confirmed Dec 3, 2057)
+uint32_t hbT = 0;
 // traction control (v27, confirmed Dec 3 recordings 1447 + 1507). Status works listen-only:
 //   0x212 b4 bit 0 = TC on (10 Hz), backed by 0x211 b5 (0x48 on, 0x00 off, 100 Hz; changes ~60 ms after a request).
 // The radio's menu asks with 0x1A1 (event only, no counter/checksum): a command, then all zeros 23 ms later.
@@ -1240,6 +1247,8 @@ void canRx() {
       tc211 = m.data[5]; tc211T = now;
     } else if (id == 0x1A1) {                                // the radio asking for a TC change (v27)
       radio1A1T = now;
+    } else if (id == 0x433 && m.data_length_code >= 4) {     // hand brake, 10 Hz (v30)
+      hbRaw = m.data[3]; hbT = now;
     } else if (id == 0x364 && m.data_length_code >= 2) {     // MAP, kPa
       mapKpa = m.data[1] / 2.0f; mapT = now;
     } else if (id == 0x073 && m.data_length_code >= 4) {     // probable sensor block: yaw?, lateral g?
@@ -1816,15 +1825,32 @@ void driveLoad() {
   if (n && n % sizeof(DriveSum) == 0 && n <= sizeof dHist) { prefs.getBytes("drives", dHist, n); dHistN = n / sizeof(DriveSum); }
 }
 
+// v30: with the hand brake signal, a drive runs from releasing the hand brake to pulling it again (the car
+// starts parked with it up). If the hand brake is already down when the engine starts, that starts one too.
+// Without the signal (not seen for 3 s): the old rule, engine start until 2 min with the engine off.
+// The box going to sleep, a mode switch or a firmware update ends a drive either way.
+bool hbKnown() { return hbT && millis() - hbT < 3000; }
+bool hbOn()    { return hbKnown() && (hbRaw & 1); }
+
 void driveTick(uint32_t now) {
   if (cfg.demo) return;
   bool running = fresh(P_RPM, 1000) && pv[P_RPM] >= ENGINE_ON_RPM;
-  if (!dActive) { if (running) driveStart(now); else return; }
+  static int8_t hbPrev = -1;                     // -1 unknown, 0 down, 1 up
+  bool hbMode = hbKnown();
+  int8_t hbNow = hbMode ? (hbOn() ? 1 : 0) : -1;
+  if (hbMode && !dActive && hbNow == 0 && (hbPrev == 1 || running)) driveStart(now);
+  else if (hbMode && dActive && hbNow == 1 && hbPrev == 0) { hbPrev = hbNow; driveEnd(now, "the hand brake"); return; }
+  hbPrev = hbNow;
+  if (!dActive) { if (!hbMode && running) driveStart(now); else return; }
   uint32_t dt = min(500UL, (unsigned long)(now - dLastT));
   if (dt < 100) return;                          // 10 Hz
   dLastT = now;
   if (!dStart && timeSet) dStart = time(nullptr) - (now - dStartMs) / 1000;   // clock arrived later
-  if (!running) { if (now - dLastRunMs > DRIVE_END_MS) driveEnd(now, "engine off 2 min"); return; }
+  if (!running) {
+    if (hbMode) dLastRunMs = now;                // hand-brake drives count their time with the engine off too
+    else if (now - dLastRunMs > DRIVE_END_MS) driveEnd(now, "engine off 2 min");
+    return;
+  }
   dLastRunMs = now;
   float spd = fresh(P_SPD, 1000) ? pv[P_SPD] : 0;
   dDist += spd * dt / 3600000.0f;
@@ -1865,7 +1891,9 @@ void handleDrives() {                    // current drive (or null) + the last 1
   for (int i = 0; i < dHistN; i++) { if (i) j += ','; driveJson(j, dHist[i]); }
   String last = prefs.getString("dlast", "");             // v28: how the last drive ended
   last.replace("\"", "'");
-  j += "],\"last\":\""; j += last; j += "\"}";
+  j += "],\"last\":\""; j += last;
+  j += "\",\"mode\":\""; j += hbKnown() ? "hb" : "engine";                 // v30: what starts/ends a drive
+  j += "\",\"hb\":"; j += hbKnown() ? (hbOn() ? "1" : "0") : "null"; j += "}";
   reply(200, "application/json", j);
 }
 
@@ -2168,7 +2196,7 @@ bool sdMount() {
 const char LOG_COLS[] =
   "ms,rpm,mph,coolant_F,iat_F,adv_deg,tps_pct,load_pct,volts,stft_pct,ltft_pct,gear,lon_g,lat_g,mark,fl_mph,fr_mph,rl_mph,rr_mph,"
   "pedal_pct,gear_pcm,acc_car_lon,acc_car_lat,imu_lon,imu_lat,brake,clutch,steer_deg,steer_raw,yaw_raw,yaw2_raw,"
-  "brkp_20f,brkp_212,map_kpa,tc_on";
+  "brkp_20f,brkp_212,map_kpa,tc_on,hand_brake";
 
 void openLog() {                         // starts a recording (.rec)
   if (logF || !sdMount()) return;
@@ -2239,6 +2267,7 @@ void logTick(uint32_t now) {
   col(ok(brkP212T), ",%.0f", brkP212);       // brake pressure? (0x212 b6-7)
   col(ok(mapT), ",%.1f", mapKpa);            // MAP kPa (0x364 b1)
   col(tcState() >= 0, ",%.0f", tcState());   // v27: traction control 1 on, 0 off (0x212 b4 bit 0)
+  col(hbKnown(), ",%.0f", hbOn() ? 1 : 0);   // v30: hand brake 1 applied (0x433 b3 bit 0)
   recText(0x10, line, n);
 }
 
@@ -2447,29 +2476,37 @@ void bleQueue(uint8_t kind, const uint8_t* d, size_t n, bool coalesce) {
   if (coalesce)
     for (int i = 0; i < bleOutN; i++)
       if (bleOutQ[i].kind == kind && bleOutQ[i].off == 0) { bleOutQ[i].data.assign((const char*)d, n); return; }
-  if (bleOutN >= 8) return;
+  if (bleOutN >= BLE_QMAX && kind != 2)            // full: a reply or file chunk beats a strip preview frame
+    for (int i = 0; i < bleOutN; i++)
+      if (bleOutQ[i].kind == 2 && bleOutQ[i].off == 0) {
+        for (int k = i + 1; k < bleOutN; k++) bleOutQ[k - 1] = bleOutQ[k];
+        bleOutN--;
+        break;
+      }
+  if (bleOutN >= BLE_QMAX) { bleDropN++; return; }
   BleOut& m = bleOutQ[bleOutN++];
-  m.kind = kind; m.data.assign((const char*)d, n); m.off = 0; m.frag = 0;
+  m.kind = kind; m.data.assign((const char*)d, n); m.off = 0; m.frag = 0; m.t0 = millis();
 }
 
 // Sends what the BLE stack will take right now; the rest goes next loop. Live data jumps the queue.
 void bleSendSome() {
   if (!bleReady()) { bleOutN = 0; return; }
-  static uint8_t buf[520];
+  static uint8_t buf[BLE_FRAG + 2];
   for (int sent = 0; sent < 24 && bleOutN; sent++) {
     int k = 0;
     for (int i = 0; i < bleOutN; i++) if (bleOutQ[i].kind == 1) { k = i; break; }
     BleOut& m = bleOutQ[k];
     size_t room = (bleMtu > 23 ? bleMtu : 23) - 3 - 2;
-    if (room > sizeof buf - 2) room = sizeof buf - 2;
+    if (room > BLE_FRAG) room = BLE_FRAG;
     size_t n = m.data.size() - m.off;
     if (n > room) n = room;
     bool last = m.off + n >= m.data.size();
     buf[0] = m.kind;
     buf[1] = (m.frag & 0x3F) | (m.off == 0 ? 0x40 : 0) | (last ? 0x80 : 0);
     memcpy(buf + 2, m.data.data() + m.off, n);
-    if (!bleTxChr->notify(buf, n + 2, bleConn)) return;      // stack busy: carry on next loop
+    if (!bleTxChr->notify(buf, n + 2, bleConn)) { bleBusyN++; return; }   // stack busy: carry on next loop
     m.off += n; m.frag++;
+    if (last && m.data.size() > 500 && m.kind != 5) { bleBigBytes = m.data.size(); bleBigMs = millis() - m.t0; }
     if (last) {
       for (int i = k + 1; i < bleOutN; i++) bleOutQ[i - 1] = bleOutQ[i];
       bleOutN--;
@@ -2538,8 +2575,9 @@ void bleTick(uint32_t now) {
       char j[300];
       int n = snprintf(j, sizeof j,
         "{\"log\":\"%s\",\"mode\":\"Bluetooth\",\"ssid\":\"%s\",\"ip\":\"192.168.4.1\",\"host\":\"%s.local\",\"cli\":0,"
-        "\"fw\":\"%s\",\"mtu\":%u,\"files\":1}",
-        logName[0] ? logName + 1 : "", AP_SSID, HOSTNAME, FW_VERSION, (unsigned)bleMtu);
+        "\"fw\":\"%s\",\"mtu\":%u,\"files\":1,\"bt\":[%lu,%lu,%lu,%lu]}",
+        logName[0] ? logName + 1 : "", AP_SSID, HOSTNAME, FW_VERSION, (unsigned)bleMtu,
+        (unsigned long)bleBusyN, (unsigned long)bleDropN, (unsigned long)bleBigBytes, (unsigned long)bleBigMs);
       bleQueue(4, (const uint8_t*)j, n, true);
     }
   }

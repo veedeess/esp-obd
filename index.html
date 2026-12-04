@@ -303,7 +303,7 @@
         <button type="button" id="zeroBtn">Zero sensor</button></div>
 
       <h3 class="sub">Traction control <button type="button" class="qbtn" data-q="hTc" aria-label="Explain">?</button></h3>
-      <p class="help" id="hTc" hidden>Once per key cycle, 2 s after the engine starts, if TC is on the box asks for TC off the same way the radio's menu does. If you turn TC back on during the drive, it stays on. Needs Transmit on (Car connection). Leave this off until the TC button on the Gauges tab has worked in your car. Needs box firmware v27.</p>
+      <p class="help" id="hTc" hidden>Once per key cycle, 8 s after the engine starts, if TC is on the box asks for TC off the same way the radio's menu does. If you turn TC back on during the drive, it stays on. Needs Transmit on (Car connection). Leave this off until the TC button on the Gauges tab has worked in your car. Needs box firmware v27.</p>
       <label class="row"><span>Turn TC off at every start</span><input type="checkbox" data-k="tcAuto"></label>
     </details>
 
@@ -1169,7 +1169,7 @@ function statusLine() {
 // characteristic. Every notification is [kind][flags][payload], flags 0x40 first piece,
 // 0x80 last piece, low 6 bits a running piece number. Kinds: 1 live data, 2 strip pixels,
 // 3 reply "<id> <code> <body>", 4 box info JSON.
-const PAGE_VER = '2026-12-03 v21';
+const PAGE_VER = '2026-12-03 v22';
 const BLE_NAME = 'ESP-OBD';
 const BLE_SVC = '251bd19c-5681-4e39-a7d2-a72479e263ed';
 const BLE_TX  = '9e4e5595-8349-4640-8bad-6d1fff01095c';   // box -> phone

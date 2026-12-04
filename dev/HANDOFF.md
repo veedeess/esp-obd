@@ -1,14 +1,14 @@
 # ESP-OBD — developer handoff (read this first in a new chat)
 
 Everything a new chat needs to keep building ESP-OBD exactly like the previous one. Kept current
-with every revision. Last updated: 2026-12-03, firmware v28, page v21.
+with every revision. Last updated: 2026-12-03, firmware v29, page v22.
 
 ## Current versions
 | Piece | Version | Where |
 |---|---|---|
-| Firmware | v28, `FW_VERSION "2026-12-03 v28"`, `CFG_VER 10` | project doc `claude/ESP-OBD_v28.ino` |
+| Firmware | v29, `FW_VERSION "2026-12-03 v29"`, `CFG_VER 10` | project doc `claude/ESP-OBD_v29.ino` |
 | WiFi files page | webpage.h v12 | project doc `claude/webpage.h` |
-| Phone gauge page | v21, `PAGE_VER '2026-12-03 v21'`, sw.js `CACHE 'esp-obd-v7'` | GitHub `veedeess/esp-obd` (GitHub Pages) |
+| Phone gauge page | v22, `PAGE_VER '2026-12-03 v22'`, sw.js `CACHE 'esp-obd-v8'` | GitHub `veedeess/esp-obd` (GitHub Pages) |
 | Dev kit | this doc + `claude/devkit/*` | project docs, and mirrored in the repo's `dev/` folder |
 | Preview artifact | page + fake box | https://claude.ai/artifact/95QqagT5o7ruXzRcCDEaZq (republish to the same URL) |
 
@@ -73,7 +73,7 @@ I2C GPIO6/7 (mounted on a sloped panel, auto-leveled); SD SPI CS3 MOSI20 SCK8 MI
 status LED GPIO2 active-LOW. 12 V from DLC pin 16 via buck feeds board + strip (strip is always powered:
 parasitic draw is a known limit; the user's answer is the future C5 board). UltraGauge shares the bus on a splitter.
 
-## Firmware architecture (v28)
+## Firmware architecture (v29)
 - **Two boot modes** (BLE + WiFi don't fit in the C3's RAM together): Bluetooth mode (normal, ~80 KB free) and
   Files mode (hotspot ESP-OBD + web server + ArduinoOTA, BLE off, ~77 KB free). Switch via BLE route `/files`
   (RTC_NOINIT `bootMark`, software restart, phone clock kept). Back to BT when the phone leaves the WiFi (20 s),
@@ -101,7 +101,8 @@ parasitic draw is a known limit; the user's answer is the future C5 board). Ultr
   radio 0x1A1 in the last 1 s; allowed with the UltraGauge active (not a PCM request). Polling pauses while the pair
   goes out. Confirm = 0x211 or 0x212 shows the wanted state within 500 ms; one retry, then "not accepted". Events
   "TC off sent" / "TC confirmed off" / "TC request not accepted" go in the recording. `cfg.tcAutoOff` (Setup
-  "Turn TC off at every start", default 0): decided once per key cycle, 2 s after RUN with TC status known; key
+  "Turn TC off at every start", default 0): decided once per key cycle, 8 s (`TC_AUTO_DELAY_MS`, v29) after RUN
+  with TC status known; key
   cycle = 0x212 stale 3 s. Untested in the car as of v27.
 - **Engine off / sleep (v26)**: engine on = rpm >= 500 (`ENGINE_ON_RPM`). Under it for 10 s (`RUN_EXIT_MS`) = engine
   off: ALL polling stops (no idle RPM/MIL polling any more; code read/clear jobs still run). Sleep: 30 s of bus
@@ -179,6 +180,8 @@ steer_deg,steer_raw,yaw_raw,yaw2_raw,brkp_20f,brkp_212,map_kpa,tc_on` (tc_on v27
 - RMT LED sender (v23): flicker fix, see Strip.
 - flipZ migration (v24): IMU lateral fit -1.02 vs the car sensor in the Dec 1 recordings. (The signals doc's "needs a sign fix" note is done.)
 - MAP from 0x364 b1/2 (v24): matched PID 0B within 2 kPa (mean diff 0.2).
+- TC auto-off delay 8 s (v29): user's car test, 2 s after start was accepted only ~50% of the time; the ABS
+  module seems to need ~6-7 s after start (about when the radio boots).
 - Downloads over Bluetooth (v28, user picked downloads only; firmware updates stay on WiFi).
 - TC from the box (v27): copies the radio's 0x1A1 request exactly (no counter/checksum, identical across 6 presses
   in 1447 + 1507). Auto-off decided once per key cycle so a mid-drive manual TC-on is respected.

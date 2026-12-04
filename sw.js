@@ -1,6 +1,6 @@
 // ESP-OBD page: works offline once loaded. Serves the saved copy at once and quietly fetches
 // a fresh one for next time (bump CACHE to force everyone onto a new version right away).
-const CACHE = 'esp-obd-v7';
+const CACHE = 'esp-obd-v8';
 const FILES = ['./', './index.html', './manifest.webmanifest', './icon-192.png', './icon-512.png'];
 
 self.addEventListener('install', e => {

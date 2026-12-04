@@ -9,8 +9,8 @@ with every revision. Last updated: 2026-12-04, firmware v30, page v23.
 | Firmware | v30, `FW_VERSION "2026-12-04 v30"`, `CFG_VER 10` | project doc `ESP-OBD_v30.ino` |
 | WiFi files page | webpage.h v12 | project doc `webpage.h` |
 | Phone gauge page | v23, `PAGE_VER '2026-12-04 v23'`, sw.js `CACHE 'esp-obd-v9'` | GitHub `veedeess/esp-obd` (GitHub Pages) |
-| Dev kit | this doc + `devkit/*` | project docs, and mirrored in the repo's `dev/` folder |
-| Preview artifact | page + fake box | the user's published artifact titled "ESP-OBD" (find it with list_artifacts; republish to it) |
+| Dev kit | this doc + the repo's `dev/devkit/` | repo only since Dec 4 (project `devkit/*` copies are no longer updated) |
+| Preview artifact | page + fake box | the user's published artifact titled "ESP-OBD" (find it with list_artifacts; republish to it, only when the user asks) |
 
 **Backup in the GitHub repo** (`veedeess/esp-obd`, public): `dev/` holds the latest firmware as
 `dev/firmware/ESP-OBD/ESP-OBD.ino` + `webpage.h` (overwritten each version, version in `FW_VERSION`; hotspot
@@ -26,8 +26,11 @@ and `esp-obd-production-pcb.md` (future C5 hardware; the user will not change th
   **plain `ESP-OBD_vN.ino` + `ESP-OBD_vN.bin`** (OTA .bin) with SendUserFile (`webpage_vN.h` only when it changed;
   the user saves it as `webpage.h`). Never `.txt`.
 - Phone page changes: commit and **push to GitHub directly**, no manual steps for the user.
-- Project docs: replace the `.ino` doc with the new version (delete the old one); replace `webpage.h` when it
-  changes; update this handoff and the dev kit files whenever anything in them changes.
+- Project docs: per version, write only the new `ESP-OBD_vN.ino` and this handoff (each project write shows as a
+  card in the user's chat; they asked to keep it to these two). Replace `webpage.h` only when it changes. The
+  dev kit lives in the repo's `dev/devkit/` only. The user deletes old `.ino` docs (this tool can't delete).
+- In chat, send only the `.ino` and `.bin` (SendUserFile); everything else is pushed, but the reply still gives a
+  full change log of everything, pushed parts included.
 - Repo backup: every revision, run `devkit/sync_dev.sh` and push `dev/` (with the page changes, same commit).
   Never commit real secrets, `.bin` files or `.rec` recordings to the repo.
 - Short replies when iterating (what changed + what to do); full answers to questions.
@@ -52,8 +55,9 @@ and `esp-obd-production-pcb.md` (future C5 hardware; the user will not change th
    Sync the backup: `devkit/sync_dev.sh <repo> R/ESP-OBD_vN devkit` (redacts the password/PIN and refuses
    to sync if that fails). Then push page + `dev/` together: `git add -A && git commit` (trailers)
    `&& git -c push.negotiate=true push`.
-6. Preview: `devkit/build_preview.py <repo> devkit/fakebox.js esp-obd-preview.html`, publish with Artifact to the URL above.
-7. Deliver files; update project docs (.ino, webpage.h, this handoff, devkit).
+6. Preview (only when the user asks): `devkit/build_preview.py <repo> devkit/fakebox.js esp-obd-preview.html`, publish
+   with Artifact to the URL above.
+7. Send the `.ino` + `.bin`; write project docs `ESP-OBD_vN.ino` + this handoff (webpage.h only if changed).
 8. The user flashes over OTA: Setup → Files & firmware → "Switch box to WiFi" → join ESP-OBD → "Go to 192.168.4.1"
    → Firmware update.
    Tell them to open the gauge page twice after a page update (service worker).

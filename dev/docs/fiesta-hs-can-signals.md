@@ -1,6 +1,6 @@
 # Fiesta 1.6 (US) HS-CAN signal map
 
-HS-CAN 500k on DLC 6/14. Byte numbers start at 0, multi-byte values big-endian. Status as of 2026-12-01 (ESP-OBD v22 recordings 1440/1451, plus v14 parked static test 1724/1727).
+HS-CAN 500k on DLC 6/14. Byte numbers start at 0, multi-byte values big-endian. Status as of 2026-12-03 (ESP-OBD v22 recordings 1440/1451, v26 TC toggles 1447 + 1507 Dec 3, v28 switch tests 2057 + 2110 Dec 3, plus v14 parked static test 1724/1727).
 
 ## Confirmed (used by ESP-OBD)
 | ID | Rate | Bytes | Signal | Scaling |
@@ -21,6 +21,34 @@ HS-CAN 500k on DLC 6/14. Byte numbers start at 0, multi-byte values big-endian. 
 | 0x190 | 50 Hz | 2 bit 6 | Brake switch | 1 = brake on. Confirmed on 4 stops (-0.33 to -0.49 g) and 6 parked presses. Mirrored exactly by 0x205 b2 bit 6, 0x360 b5 bit 3, 0x215 b7 bit 7 |
 | 0x080 | ~70 Hz | 2-3 | Steering wheel angle (signed, centred) | b2 bit 7 = sign (1 = right), low 15 bits = magnitude x 360/8192 deg (0.044 deg/count). Locks: +448 deg left, -459 to -463 deg right (= 1.25 turns per side, counted by hand). Centre reads within 1 deg. v14+ logs it as steer_deg (+ = left). |
 | 0x080 | ~70 Hz | 0-1 | Steering wheel angle (offset form) | 0.1 deg/count, centre 10,078-10,104 (drifts a few dozen counts), rises turning LEFT. Locks ~14,570 / ~5,490. |
+| 0x1A1 | event only | 0-2 | Traction control request (from the radio's settings menu) | See Traction control section |
+| 0x211 | 100 Hz | 5 | ABS/ESC status | 0x48 = TC on, 0x00 = TC off (bits 3 and 6). Earlier drives also showed 0x49 (bit 0 = something else) |
+| 0x212 | 10 Hz | 4 bit 0 | TC enabled | 1 = on, 0 = off |
+| 0x275 | 10 Hz + extra frame on change | 1 (byte 2 = inverse) | Steering-wheel cruise buttons | byte 1 bits: 0x40 up, 0x80 down, 0x02 left, 0x08 right, 0x01 middle (labels by position; 3 presses each, 2110 Dec 3, engine idling, parked). Byte 2 = byte 1 XOR 0xFF (check byte). Byte 0 top 3 bits = rolling counter (0x00-0xE0 step 0x20). Periodic with a counter, so READ ONLY: never transmit it (the real switch pack sends it constantly). |
+| 0x433 | 10 Hz | 3 bit 0 | Parking (hand) brake | 1 = applied (assumes it was up at the start of 2057). 6 clean transitions at 3.0, 6.3, 9.7, 12.3, 15.6, 17.9 s; the wheel-pulse counters 0x213/0x217 ticked right after the first release (car settling), consistent with 0 = released. |
+| 0x433 | 10 Hz | 7 bit 0 | Front headlamps on | 1 = on. Matches the public Mk7.5 wiki (0x433 byte 7 0x01 = front headlamps) and the 2057 switch test (signal "A" below). Mirrored by 0x432 byte 7 (0x40 off, 0x80 on). |
+
+## Switches not found on HS-CAN / leads (2057 Dec 3, parked)
+- Headlight switch (user: auto -> on -> parking -> off -> back, "I think"). Three bits moved, at six moments:
+  - A = 0x433 byte 7 bit 0 (= 0x432 byte 7 0x40 -> 0x80) = front headlamps on (see table). 0 at start, 1 at 19.95 s, 0 at 29.67 s, 1 at 31.47 s.
+  - B = 0x433 byte 3 bit 7: 1 at 23.05 s, 0 at 28.27 s, 1 at 33.28 s. Unknown (parking lamps? dash dimming?).
+  - States in order: A0B0 (start), A1B0, A1B1, A1B0, A0B0, A1B0, A1B1. Still worth a redo with known timing (one position per ~5 s from OFF, noting which lamps are lit) to name B.
+- From the public Mk7.5 wiki, also worth testing on this car: 0x433 byte 0 0x02 = doors open, 0x433 byte 3 0x40 = high beam, 0x265 byte 0 0x40/0x20 = right/left turn signal and byte 4 fog lamps (listed there under MS-CAN; 0x265 never changed on HS-CAN here).
+- Most body switches are probably on MS-CAN (pins 3/11) and only partly echoed here.
+
+## Traction control (CONFIRMED: 1447 Dec 3 at ~63 mph + 1507 Dec 3 parked at idle, 6 presses total, UltraGauge on)
+The TC setting lives in the radio's menu. The radio's request reaches HS-CAN as 0x1A1, and the ABS module answers in 0x211/0x212. Nothing else on the bus changes at a press (whole-bus bit scan, 1507).
+- 0x1A1 = TC request. Event-only: it never appears except at a press (52 IDs normally, 53 with a press). Each press is two frames 23 ms apart, a command then all zeros, byte-for-byte identical on every press:
+  - TC OFF: `0C 01 40 00 00 00 00 00`, then `00 00 00 00 00 00 00 00` 23 ms later.
+  - TC ON:  `08 02 80 00 00 00 00 00`, then all zeros 23 ms later.
+  - No counter or checksum (identical across all 6 presses in 2 recordings).
+  - 1507 press times: off 1.927, on 7.439, off 14.383, on 20.831 s.
+- 0x211 byte 5: 0x48 -> 0x00 (off) / 0x00 -> 0x48 (on), 60-70 ms after the request (1507: 1.989, 7.509, 14.439, 20.899 s).
+- 0x212 byte 4 bit 0: 1 -> 0 / 0 -> 1, ~40-80 ms after 0x211 (1507: 2.079, 7.579, 14.479, 20.979 s).
+- Accepted at a standstill (idle, 0 mph) and at 63 mph.
+- Not yet seen: whether TC comes back on at each key cycle (record right after start-up), and whether stability control has its own menu option/bit (0x211 bits 3 and 6 always moved together so far).
+- "TC off from the box": transmit 0x1A1 `0C 01 40 00 00 00 00 00`, wait 23 ms, send all zeros; confirm by 0x211 b5 = 0x00 within ~300 ms. CAN has no sender address, so the ABS module can't tell the box from the radio. Untested; first try parked with a recording running.
+- Trigger idea without the radio: read the cruise buttons (0x275 byte 1) and use a combo the cruise system ignores (e.g. a long hold or a pattern while stopped) to have the box send the TC request.
 
 ## Probable (logged only)
 - Brake pressure: 0x212 b6-7. Exactly 0 with the brake off, rises with braking; corr 0.988 with deceleration over 406 braking samples (up to 0.80 g, 1440 drive). Peak 9,504 at 0.80 g. If 0.01 bar/count, that's ~95 bar, a believable master-cylinder pressure for 0.8 g; units not verified. Deceleration ~ 0.08 g per 1,000 counts. Logged as brkp_212.
@@ -30,6 +58,7 @@ HS-CAN 500k on DLC 6/14. Byte numbers start at 0, multi-byte values big-endian. 
   - b4-5: forward g, centre ~6000.
   - b0-1: yaw rate, zero ~7203-7211, rises in left turns, flat during the parked steering sweep. Scale ~0.045 deg/s per count from lateral g / speed (1440 drive, corr 0.974); the earlier wheel-speed estimate gave ~0.055 (rear track assumed).
 - 0x091 b4-5 (= 0x215 b4-5): second yaw rate (ESC). Flat during the parked lock-to-lock sweep, so NOT steering. Zero ~32,509-32,550, ~0.0104 deg/s per count (corr 0.974, same reference). Logged as yaw2_raw.
+- 0x217 and 0x213: wheel-pulse counters (low bits ticked when the parked car settled after the hand brake was released, 2057).
 - 0x240 b0 and b2: move only while steering (parked); likely EPAS assist/torque/current.
 - 0x420 b4 bit 0: roughly inverse of the clutch bit but lags; not used.
 - 0x200 b0-1 / 2-3 / 4-5: probably torque values, offset 10000. Units unknown.
@@ -42,20 +71,18 @@ HS-CAN 500k on DLC 6/14. Byte numbers start at 0, multi-byte values big-endian. 
 
 ## Not in the broadcast (checked against UltraGauge PID replies, 1440 drive)
 - Ignition advance (PID 0E): best broadcast match only corr 0.74. Poll only.
-- Battery voltage (PID 42): barely varied (14.26-14.51 V), can't be matched yet.
+- Battery voltage (PID 42): barely varied (14.26-14.51 V), can't be matched yet. With the UltraGauge on, PID 42 only arrives every ~5.1 s (it polls volts least often), so a 2 s stale limit makes volts blink (seen in v24, 1447 Dec 2).
 - Fuel trims (06/07): no reference available yet (UltraGauge doesn't poll them).
 
 ## Not attributed yet (leads)
 - Fuel: 0x430 b0 fell steadily 166 -> 160 over the 4.5-min 1440 drive while the raw fuel-level PID (2F, very noisy from slosh, 43-100%) averaged ~81%. Candidate for filtered fuel level or fuel used. Test: record ~20 s before and after a fill-up.
 - 0x433 b6 rose 5 -> 78 during the same drive (and resets?). Trip/fuel-used counter candidate.
 - 0x205 b2-3 moves with braking but doesn't track deceleration (corr 0.10).
-- 0x201 b2-3, 0x420 b1-2, 0x090 b0-3, 0x280 b2, 0x2BA b2-3, 0x275 b0, 0x428 b0-1, 0x4E3 b5: vary, no match yet (0x4E3 b5 bit 5 tracks rpm above ~1,050).
-- 0x217 (20 Hz): counter-like bytes, possibly wheel pulse counts.
+- 0x201 b2-3, 0x420 b1-2, 0x090 b0-3, 0x280 b2, 0x2BA b2-3, 0x428 b0-1, 0x4E3 b5: vary, no match yet (0x4E3 b5 bit 5 tracks rpm above ~1,050).
 - 0x400, 0x405 (10 Hz): every byte varies, nothing matches. Possibly multiplexed pages.
-- 0x213 (50 Hz): all 4 bytes look random. Checksum/security or high-res timer.
-- 0x4FF (1 Hz): all bytes cycle through ~4 values. Multiplexed (VIN/config?).
-- Counters/checksums, not data: 0x080 b6, 0x090 b0 high nibble, 0x190 b5, 0x211 b7, 0x20E b2.
-- Never changed in any capture: 0x023, 04A, 04B, 265, 2C1, 2C3, 340, 432, 453, 454, 455, 4F1, 5E2 (0x460, 4F2 nearly static). Likely event/status frames for things not exercised.
+- 0x4FF (1 Hz): all bytes cycle through ~4 values. Multiplexed (VIN/config?). Strip it from any raw recording before sharing publicly.
+- Counters/checksums, not data: 0x080 b6, 0x090 b0 high nibble, 0x190 b5, 0x211 b7, 0x20E b2, 0x275 b0 top 3 bits.
+- Never changed in any capture: 0x023, 04A, 04B, 265, 2C1, 2C3, 340, 453, 454, 455, 4F1, 5E2 (0x460, 4F2 nearly static). Likely event/status frames for things not exercised. (0x432 does change: headlamps.)
 
 ## Not this
 - 0x0FD is pedal, not throttle plate.
@@ -68,6 +95,11 @@ HS-CAN 500k on DLC 6/14. Byte numbers start at 0, multi-byte values big-endian. 
 
 ## Only via OBD polling (needs Transmit)
 Ignition advance (PID 0E), module voltage (42), STFT/LTFT (06/07), MIL status, DTCs, module scan.
+
+## Public sources checked (web search, Dec 3 2026)
+- Already public and matching: 0x201 bytes 0-1 RPM and 0x420 byte 0 coolant -40 (Fiesta Mk7.5 wiki, github.com/fereste/tablero/wiki/Ford-Fiesta-CAN-bus-description; its speed formula is a rougher split-byte version of our 0x201 bytes 4-5 /100); 0x4B0 wheel speeds (raw-10000)/100 km/h (widely known across Fords/Mazdas); 0x433 byte 7 0x01 headlamps (same wiki). A Fiesta Mk7 sheet (linked from github.com/iDoka/awesome-automotive-can-id) has raw frames only, no decoding. The 2011-14 Mustang has steering angle on 0x080 too (different scaling).
+- Not found in any free public source checked: TC request/status (0x1A1, 0x211 b5, 0x212 b4), cruise buttons (0x275), hand brake (0x433 b3 bit 0), clutch/brake switches (0x190), PCM gear (0x231), pedal (0x0FD), MAP (0x364), load/throttle/IAT (0x424), car accelerometer (0x090), yaw block (0x073), brake pressure (0x212 b6-7), and the rev-hang behaviour. Paid databases (Racelogic, AiM) not checked.
+- Likely audience if published (GitHub repo + DBC, PR to the awesome-automotive-can-id list, FiestaST.net post): Fiesta ST track-day loggers (RaceChrono, RaceCapture, AiM), people wanting TC off without the radio menu, possibly Focus Mk3 owners. ST compatibility unverified.
 
 ## UltraGauge coexistence (v22, 1440/1451)
 - The box yields completely while the UltraGauge is active: 7,091 UltraGauge requests, 7,090 answered (and 416/416). The UltraGauge polls 00, 03, 05, 0B, 0C, 0D, 0E, 0F, 2F, 42, 45 at ~26 requests/s.

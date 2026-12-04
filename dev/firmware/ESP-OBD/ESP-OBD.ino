@@ -45,7 +45,7 @@
 #include "webpage.h"
 
 // ===================== names / network =====================
-#define FW_VERSION "2026-12-03 v28"
+#define FW_VERSION "2026-12-03 v29"
 #define HOSTNAME  "esp-obd"        // http://esp-obd.local, OTA port name
 #define AP_SSID   "ESP-OBD"
 #define AP_PASS   "your-password"  // WPA2, 8+ characters: set your own (public copy)
@@ -296,6 +296,7 @@ uint32_t mapT = 0;
 //   off: 0C 01 40 00 00 00 00 00     on: 08 02 80 00 00 00 00 00
 uint8_t  tc212 = 0, tc211 = 0;
 uint32_t tc212T = 0, tc211T = 0, radio1A1T = 0;
+const uint32_t TC_AUTO_DELAY_MS = 8000;   // "Turn TC off at every start" waits this long after the engine starts (v29)
 const uint8_t TCR_IDLE = 0, TCR_CMD = 1, TCR_ZERO = 2, TCR_WAIT = 3;   // request steps
 uint8_t  tcrSt = TCR_IDLE, tcrTries = 0, tcrResult = 0, tcrCount = 0;  // result: 2 confirmed, 3 not accepted
 bool     tcrWant = false, tcrAuto = false, tcAutoDone = false;
@@ -1385,10 +1386,11 @@ void tcTick(uint32_t now) {
   // Turn TC off at every start (Setup, default off): decided once per key cycle, the first time the engine
   // runs with the TC status known. So a TC you turn back on mid-drive stays on. The ABS frames stopping
   // for 3 s (key off) starts a new key cycle.
-  static uint32_t runT = 0;                              // engine running for 2 s: not while cranking
+  static uint32_t runT = 0;                              // engine running for 8 s (v29: 2 s was accepted only half the
+                                                         // time; the ABS module takes ~6-7 s after start, about when the radio boots)
   if (state != S_RUN) runT = 0; else if (!runT) runT = now ? now : 1;
   if (tc212T && now - tc212T > 3000) tcAutoDone = false;
-  if (!tcAutoDone && tcrSt == TCR_IDLE && runT && now - runT > 2000 && tcState() >= 0) {
+  if (!tcAutoDone && tcrSt == TCR_IDLE && runT && now - runT > TC_AUTO_DELAY_MS && tcState() >= 0) {
     tcAutoDone = true;
     if (cfg.tcAutoOff && tcState() == 1) tcRequest(false, true);
   }

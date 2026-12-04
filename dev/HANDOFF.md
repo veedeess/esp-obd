@@ -46,7 +46,11 @@ and `claude/esp-obd-production-pcb.md` (future C5 hardware; the user will not ch
    sw.js `CACHE` name, update `fakebox.js` for any protocol change, update test expectations.
 4. Test: `devkit/run_tests.sh <repo dir> <path to webpage.h>` (needs "ALL TESTS PASSED"); look at screenshots
    in `$OUT` (default /tmp/espobd-shots) for layout.
-5. Sync the backup: `devkit/sync_dev.sh <repo> R/ESP-OBD_vN devkit` (redacts the password/PIN and refuses
+5. Before syncing, `git pull` the repo and refresh the kit's `docs/fiesta-hs-can-signals.md` from the project doc
+   `claude/fiesta-hs-can-signals.md` (the log-analysis chat keeps that one current and pushes it to `dev/docs/`).
+   Never sync an older copy over it; `sync_dev.sh` skips that file if the repo copy differs (`FORCE_DOCS=1` only
+   after checking the project doc is the newer one).
+   Sync the backup: `devkit/sync_dev.sh <repo> R/ESP-OBD_vN devkit` (redacts the password/PIN and refuses
    to sync if that fails). Then push page + `dev/` together: `git add -A && git commit` (trailers)
    `&& git -c push.negotiate=true push`.
 6. Preview: `devkit/build_preview.py <repo> devkit/fakebox.js esp-obd-preview.html`, publish with Artifact to the URL above.

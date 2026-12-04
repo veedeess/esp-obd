@@ -15,6 +15,17 @@ cp "$SK/webpage.h" "$D/firmware/ESP-OBD/"
 cp "$KIT/HANDOFF.md" "$D/HANDOFF.md"; cp "$KIT/README_dev.md" "$D/README.md"
 for f in setup_build.sh build.sh esp32_index_3.3.12.json run_tests.sh e2e.js files.js strip.js gauges.js themes.js tc.js layout.js wifipage.js \
          fakebox.js build_preview.py extract_wifi.py recparse.py sync_dev.sh README_dev.md; do cp "$KIT/$f" "$D/devkit/"; done
-cp "$KIT"/docs/*.md "$D/docs/"
+# Docs. The log-analysis chat keeps fiesta-hs-can-signals.md current (project doc claude/fiesta-hs-can-signals.md)
+# and pushes it to dev/docs/ itself. Refresh $KIT/docs/fiesta-hs-can-signals.md from that project doc BEFORE
+# running this. Never copy an older one over it: if the repo copy differs, it's skipped (FORCE_DOCS=1 only when
+# you've checked the project doc is newer than the repo copy).
+for f in "$KIT"/docs/*.md; do
+  b=$(basename "$f"); t="$D/docs/$b"
+  if [ "$b" = fiesta-hs-can-signals.md ] && [ -f "$t" ] && ! cmp -s "$f" "$t" && [ -z "${FORCE_DOCS:-}" ]; then
+    echo "SKIPPED docs/$b: the repo copy differs. Refresh it from the project doc claude/fiesta-hs-can-signals.md first."
+    continue
+  fi
+  cp "$f" "$D/docs/"
+done
 touch "$REPO/.nojekyll"
 echo "dev/ synced from $(basename "$INO")"

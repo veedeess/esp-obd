@@ -71,6 +71,10 @@ let bad = 0; const ok = (c, m) => { console.log((c ? 'PASS ' : 'FAIL ') + m); if
   await p.waitForFunction(() => !$('#trLast').hidden, null, { timeout: 5000 }).catch(() => {});
   ok(/Last drive: Kept/.test(await p.$eval('#trLast', e => e.textContent)), 'Drives shows how the last drive ended');
   await p.click('nav button[data-tab=setup]');
+  await p.evaluate(() => { document.querySelector('details[data-sec=bench]').open = true; });
+  await p.waitForTimeout(1300);
+  ok(/busy 3, dropped 0, last big reply 4\.8 KB in 180 ms/.test(await p.$eval('#sys', e => e.textContent)), 'Bench shows the Bluetooth sending counters');
+  await p.click('nav button[data-tab=setup]');
   await p.evaluate(() => { document.querySelectorAll('#tab-setup details.sec').forEach(d => { d.open = d.dataset.sec !== 'codes'; }); window.scrollTo(0, 0); });
   await p.waitForTimeout(500);
   await p.screenshot({ path: `${OUT}/layout_setup.png`, fullPage: true });

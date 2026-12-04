@@ -1,14 +1,14 @@
 # ESP-OBD — developer handoff (read this first in a new chat)
 
 Everything a new chat needs to keep building ESP-OBD exactly like the previous one. Kept current
-with every revision. Last updated: 2026-12-03, firmware v29, page v22.
+with every revision. Last updated: 2026-12-04, firmware v30, page v23.
 
 ## Current versions
 | Piece | Version | Where |
 |---|---|---|
-| Firmware | v29, `FW_VERSION "2026-12-03 v29"`, `CFG_VER 10` | project doc `claude/ESP-OBD_v29.ino` |
+| Firmware | v30, `FW_VERSION "2026-12-04 v30"`, `CFG_VER 10` | project doc `claude/ESP-OBD_v30.ino` |
 | WiFi files page | webpage.h v12 | project doc `claude/webpage.h` |
-| Phone gauge page | v22, `PAGE_VER '2026-12-03 v22'`, sw.js `CACHE 'esp-obd-v8'` | GitHub `veedeess/esp-obd` (GitHub Pages) |
+| Phone gauge page | v23, `PAGE_VER '2026-12-04 v23'`, sw.js `CACHE 'esp-obd-v9'` | GitHub `veedeess/esp-obd` (GitHub Pages) |
 | Dev kit | this doc + `claude/devkit/*` | project docs, and mirrored in the repo's `dev/` folder |
 | Preview artifact | page + fake box | https://claude.ai/artifact/95QqagT5o7ruXzRcCDEaZq (republish to the same URL) |
 
@@ -77,7 +77,7 @@ I2C GPIO6/7 (mounted on a sloped panel, auto-leveled); SD SPI CS3 MOSI20 SCK8 MI
 status LED GPIO2 active-LOW. 12 V from DLC pin 16 via buck feeds board + strip (strip is always powered:
 parasitic draw is a known limit; the user's answer is the future C5 board). UltraGauge shares the bus on a splitter.
 
-## Firmware architecture (v29)
+## Firmware architecture (v30)
 - **Two boot modes** (BLE + WiFi don't fit in the C3's RAM together): Bluetooth mode (normal, ~80 KB free) and
   Files mode (hotspot ESP-OBD + web server + ArduinoOTA, BLE off, ~77 KB free). Switch via BLE route `/files`
   (RTC_NOINIT `bootMark`, software restart, phone clock kept). Back to BT when the phone leaves the WiFi (20 s),
@@ -95,6 +95,10 @@ parasitic draw is a known limit; the user's answer is the future C5 board). Ultr
   over BLE and WiFi (handlers use `reply()`). `dlTick()` keeps two kind-5 messages `[u32 offset][<=2048 bytes]`
   queued from `dlF` (closed at EOF, on BLE drop, `/get?stop=1`, or when that file is deleted). A recording in
   progress is flushed first. The page resumes with `off=` after 3 s without data. Firmware updates stay on WiFi.
+- **Drives by hand brake (v30)**: 0x433 b3 bit 0 (1 = applied, `hbRaw`/`hbT`). Signal seen in the last 3 s: a drive
+  starts when the hand brake is released (or the engine starts with it already down) and ends when it's pulled
+  ("Ended by the hand brake"); time counts with the engine off too. No signal: old rule (engine start to 2 min off).
+  Sleep / mode switch / firmware update still end it. `/drives` adds `mode` ("hb"/"engine") and `hb` (1/0/null).
 - **Drive outcome (v28)**: `driveEnd(now, why)` saves a sentence in NVS `dlast` (kept / not kept: under 30 s /
   flash save failed, plus what ended it); `/drives` returns it as `last`. Added because the user's Drives list
   was always empty; next drive should say why.
@@ -121,6 +125,10 @@ parasitic draw is a known limit; the user's answer is the future C5 board). Ultr
   defaults). Bump `CFG_VER` only when a migration must change saved values, and add the step in `loadCfg()`.
 
 ## Bluetooth protocol
+Each notification carries at most 240 bytes after the header (`BLE_FRAG`, v30; full-MTU 514-byte pieces seemed
+to stall big replies on this core's NimBLE buffers). Queue 12 (`BLE_QMAX`); a reply/file chunk evicts a pending
+strip frame when full; counters `bleBusyN` (notify refused, retried), `bleDropN` (dropped), last big reply
+bytes/ms go to the page in the info JSON as `bt:[busy,dropped,bigBytes,bigMs]` (Setup > Bench & system).
 Notifications on BLE_TX: `[kind][flags][payload]`, flags 0x40 first / 0x80 last fragment, low 6 bits = seq.
 Kinds: 1 live (binary, 20 Hz), 2 strip pixels (RGB x 60), 3 reply `"<id> <code> <body>"`, 4 info JSON (1 Hz),
 5 file data for a download (v28): `[u32 offset][data]`.
@@ -146,7 +154,7 @@ time_unit_us=10, columns=..., settings=<cfg JSON>), then records `[type u8][t u3
 0x10 decoded CSV row `[len u16][text]`, 0x11 mark `[n u16]`, 0x12 note `[len u16][text]`, 0x13 clock `[unix u32][us u32]`.
 CSV columns (v24): `ms,rpm,mph,coolant_F,iat_F,adv_deg,tps_pct,load_pct,volts,stft_pct,ltft_pct,gear,lon_g,lat_g,
 mark,fl_mph,fr_mph,rl_mph,rr_mph,pedal_pct,gear_pcm,acc_car_lon,acc_car_lat,imu_lon,imu_lat,brake,clutch,
-steer_deg,steer_raw,yaw_raw,yaw2_raw,brkp_20f,brkp_212,map_kpa,tc_on` (tc_on v27). New columns go at the end.
+steer_deg,steer_raw,yaw_raw,yaw2_raw,brkp_20f,brkp_212,map_kpa,tc_on,hand_brake` (tc_on v27, hand_brake v30). New columns go at the end.
 
 ## Phone page notes
 - Gauges canvas: 320 x 300 virtual px, uppercase 5x7 font only (digits, A-Z, `- . % / °`). Row 4: MAP (kPa +
@@ -184,6 +192,10 @@ steer_deg,steer_raw,yaw_raw,yaw2_raw,brkp_20f,brkp_212,map_kpa,tc_on` (tc_on v27
 - RMT LED sender (v23): flicker fix, see Strip.
 - flipZ migration (v24): IMU lateral fit -1.02 vs the car sensor in the Dec 1 recordings. (The signals doc's "needs a sign fix" note is done.)
 - MAP from 0x364 b1/2 (v24): matched PID 0B within 2 kPa (mean diff 0.2).
+- Drives "No answer" (user, Dec 4, packet 517, broken since the Bluetooth switch): every reply over ~510 bytes
+  went out as 514-byte notifications. v30 caps pieces at 240 bytes, stops silent drops, and the page waits 15 s for
+  big replies. Unconfirmed fix; the Bench counters show busy/dropped and the last big reply's time.
+- Drives defined by the hand brake (v30, user's request): release = start, pull = end.
 - TC auto-off delay 8 s (v29): user's car test, 2 s after start was accepted only ~50% of the time; the ABS
   module seems to need ~6-7 s after start (about when the radio boots).
 - Downloads over Bluetooth (v28, user picked downloads only; firmware updates stay on WiFi).

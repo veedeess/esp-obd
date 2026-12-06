@@ -5,7 +5,7 @@
   codes, Ford module scan + per-module codes (UDS), log start/mark, live CAN
   bus view + raw capture, setup. Hosted on GitHub Pages, talks to the box over BLE.
   WiFi page (hotspot): saved logs (view/download/delete) + firmware upload.
-  Windshield strip: rev needle + gear dots.
+  Windshield strip: rev needle + gear dots (80 x WS2812B, 160/m FCOB).
 
   Board : Seeed XIAO ESP32-C3   (Tools > USB CDC On Boot: Enabled)
           Tools > Partition Scheme: "Minimal SPIFFS (1.9MB APP with OTA/128KB SPIFFS)"
@@ -45,7 +45,7 @@
 #include "webpage.h"
 
 // ===================== names / network =====================
-#define FW_VERSION "2026-12-04 v30"
+#define FW_VERSION "2026-12-05 v31"
 #define HOSTNAME  "esp-obd"        // http://esp-obd.local, OTA port name
 #define AP_SSID   "ESP-OBD"
 #define AP_PASS   "your-password"  // WPA2, 8+ characters: set your own (public copy)
@@ -68,7 +68,7 @@
 #define PIN_STATUS_LED 2   // D0  "awake" LED, active-LOW: 3V3 -> LED -> 1k -> D0. Strapping pin: no pull-down, no hold
 #define PIN_STRIP_PWR -1   // optional strip 5V switch (only D6 / GPIO21 is free now). -1 = not fitted
 
-#define NUM_LEDS  60
+#define NUM_LEDS  80       // v31: BTF-LIGHTING FCOB WS2812B, 5 V, 160 LEDs/m, cut to 80 (~0.5 m). Was 60 (1 m)
 #define IMU_ADDR  0x6B     // LSM6DS3, SA0 high
 
 // ===================== timing =====================
@@ -164,7 +164,7 @@ struct CapItem { twai_message_t m; uint32_t tHi, tLo; bool own; };   // stamp: e
 // ===================== Bluetooth (BLE) link =====================
 // Every notification on BLE_TX is [kind][flags][payload]. flags: 0x40 first fragment,
 // 0x80 last fragment. Messages longer than one notification are split; the page joins them.
-//   kind 1 live data (binary, 20 Hz)   kind 2 strip pixels (R,G,B x 60)
+//   kind 1 live data (binary, 20 Hz)   kind 2 strip pixels (R,G,B x NUM_LEDS = 240 bytes, one notification)
 //   kind 3 reply to a request ("<id> <http code> <body>")   kind 4 info JSON (1 Hz)
 //   kind 5 file data for a Bluetooth download (v28): [u32 byte offset][up to DL_CHUNK bytes]
 // Requests are written to BLE_RX as "<id> <path>?<query>", the same paths as the HTTP API.
@@ -295,9 +295,9 @@ float    steerDeg = 0;       // 0x080 b2-3: steering wheel angle, deg, + = left 
 uint16_t brkP20F = 0, brkP212 = 0;   // probable brake pressure: 0x20F b0-1, 0x212 b6-7 (raw; 0x212/100 = bar?)
 float    mapKpa = 0;                 // 0x364 b1 / 2 = MAP kPa, 33 Hz (confirmed Dec 1 vs PID 0B, within 2 kPa)
 uint32_t mapT = 0;
-uint8_t  hbRaw = 0;                  // v30: 0x433 b3 bit 0 = parking (hand) brake applied (confirmed Dec 3, 2057)
+uint8_t  hbRaw = 0;                  // v30: 0x433 b3 bit 0 = parking (hand) brake applied (confirmed Dec 3)
 uint32_t hbT = 0;
-// traction control (v27, confirmed Dec 3 recordings 1447 + 1507). Status works listen-only:
+// traction control (v27, confirmed Dec 3). Status works listen-only:
 //   0x212 b4 bit 0 = TC on (10 Hz), backed by 0x211 b5 (0x48 on, 0x00 off, 100 Hz; changes ~60 ms after a request).
 // The radio's menu asks with 0x1A1 (event only, no counter/checksum): a command, then all zeros 23 ms later.
 //   off: 0C 01 40 00 00 00 00 00     on: 08 02 80 00 00 00 00 00
@@ -2052,7 +2052,7 @@ void ledShow() {
   if (!ledCh) { strip.show(); return; }
   rmt_transmit_config_t tc = {};
   rmt_transmit(ledCh, ledEnc, strip.getPixels(), strip.numPixels() * 3, &tc);
-  rmt_tx_wait_all_done(ledCh, 20);                      // ~1.8 ms; pixels can't change mid-send
+  rmt_tx_wait_all_done(ledCh, 20);                      // ~2.4 ms at 80 LEDs; pixels can't change mid-send
 }
 
 const uint8_t GEAR_RGB[5][3] = {{255, 0, 0}, {255, 90, 0}, {255, 220, 0}, {0, 255, 40}, {0, 90, 255}};

@@ -25,7 +25,7 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
     const fl = await p.evaluate(() => FAKEBOX.log.slice());
     check(fl.some(x => x.startsWith('/time?t=')) && fl.includes('/cfg'), `[${mtu}] sent /time and /cfg: ${fl.slice(0, 3).join(' ')}`);
     const d = await p.evaluate(() => ({ rpm: D.rpm, px: (D.px || '').length, ect: D.ect, shift: document.querySelector('[data-k=shift]').value, log: D.log, fw: D.fw }));
-    check(d.rpm > 500 && d.px === 360 && d.ect === 196 && d.shift === '6200' && d.fw === '2026-11-30 v9', `[${mtu}] data ${JSON.stringify(d)}`);
+    check(d.rpm > 500 && d.px === 480 && d.ect === 196 && d.shift === '6200' && d.fw === '2026-11-30 v9', `[${mtu}] data ${JSON.stringify(d)}`);
     if (mtu === 517) await p.screenshot({ path: (process.env.OUT || '/tmp') + '/' + 'gauges.png' });
     // codes
     await p.click('nav button[data-tab=setup]');

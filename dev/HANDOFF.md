@@ -1,12 +1,12 @@
 # ESP-OBD — developer handoff (read this first in a new chat)
 
 Everything a new chat needs to keep building ESP-OBD exactly like the previous one. Kept current
-with every revision. Last updated: 2026-12-04, firmware v30, page v23.
+with every revision. Last updated: 2026-12-05, firmware v31, page v23.
 
 ## Current versions
 | Piece | Version | Where |
 |---|---|---|
-| Firmware | v30, `FW_VERSION "2026-12-04 v30"`, `CFG_VER 10` | project doc `ESP-OBD_v30.ino` |
+| Firmware | v31, `FW_VERSION "2026-12-05 v31"`, `CFG_VER 10` | project doc `ESP-OBD_v31.ino` |
 | WiFi files page | webpage.h v12 | project doc `webpage.h` |
 | Phone gauge page | v23, `PAGE_VER '2026-12-04 v23'`, sw.js `CACHE 'esp-obd-v9'` | GitHub `veedeess/esp-obd` (GitHub Pages) |
 | Dev kit | this doc + the repo's `dev/devkit/` | repo only since Dec 4 (project `devkit/*` copies are no longer updated) |
@@ -76,7 +76,7 @@ and `esp-obd-production-pcb.md` (future C5 hardware; the user will not change th
 
 ## Hardware (this box, will not change)
 XIAO ESP32-C3; SN65HVD230 on HS-CAN 500k (DLC 6/14), CAN RX GPIO4 (deep-sleep wake), TX GPIO5; LSM6DS3 0x6B on
-I2C GPIO6/7 (mounted on a sloped panel, auto-leveled); SD SPI CS3 MOSI20 SCK8 MISO9; 60 x WS2812B strip on GPIO10;
+I2C GPIO6/7 (mounted on a sloped panel, auto-leveled); SD SPI CS3 MOSI20 SCK8 MISO9; 80 x WS2812B strip on GPIO10 (v31: BTF-LIGHTING FCOB, 5 V, 160 LEDs/m, ~0.5 m; was 60 on 1 m);
 status LED GPIO2 active-LOW. 12 V from DLC pin 16 via buck feeds board + strip (strip is always powered:
 parasitic draw is a known limit; the user's answer is the future C5 board). UltraGauge shares the bus on a splitter.
 
@@ -133,7 +133,7 @@ to stall big replies on this core's NimBLE buffers). Queue 12 (`BLE_QMAX`); a re
 strip frame when full; counters `bleBusyN` (notify refused, retried), `bleDropN` (dropped), last big reply
 bytes/ms go to the page in the info JSON as `bt:[busy,dropped,bigBytes,bigMs]` (Setup > Bench & system).
 Notifications on BLE_TX: `[kind][flags][payload]`, flags 0x40 first / 0x80 last fragment, low 6 bits = seq.
-Kinds: 1 live (binary, 20 Hz), 2 strip pixels (RGB x 60), 3 reply `"<id> <code> <body>"`, 4 info JSON (1 Hz),
+Kinds: 1 live (binary, 20 Hz), 2 strip pixels (RGB x NUM_LEDS = 240 bytes at 80; the page counts LEDs from the length), 3 reply `"<id> <code> <body>"`, 4 info JSON (1 Hz),
 5 file data for a download (v28): `[u32 offset][data]`.
 Requests written to BLE_RX: `"<id> <path>?<query>"`. Routes (also served over WiFi): `/cfg /save /zero /t0 /log
 /mark /dtc /mods /canids /cap /selftest /time /shift /drives /files /tc /logs /del /get`. The page's `BLE_API` set must list them.
@@ -199,15 +199,19 @@ steer_deg,steer_raw,yaw_raw,yaw2_raw,brkp_20f,brkp_212,map_kpa,tc_on,hand_brake`
   went out as 514-byte notifications. v30 caps pieces at 240 bytes, stops silent drops, and the page waits 15 s for
   big replies. Unconfirmed fix; the Bench counters show busy/dropped and the last big reply's time.
 - Drives defined by the hand brake (v30, user's request): release = start, pull = end.
+- 80-LED strip (v31, user's new strip): everything scales from NUM_LEDS (rpm range, gear dots, bands, snap/glide).
+  The kind-2 preview is 240 bytes, exactly one BLE_FRAG piece at MTU >= 245, fragmented below that. Page needed no
+  change (it already used length / 6); fakebox N and the e2e length check (480) follow it. Comments cite dates,
+  not recording times (user: "2057" read like a year).
 - TC auto-off delay 8 s (v29): user's car test, 2 s after start was accepted only ~50% of the time; the ABS
   module seems to need ~6-7 s after start (about when the radio boots).
 - Downloads over Bluetooth (v28, user picked downloads only; firmware updates stay on WiFi).
 - TC from the box (v27): copies the radio's 0x1A1 request exactly (no counter/checksum, identical across 6 presses
-  in 1447 + 1507). Auto-off decided once per key cycle so a mid-drive manual TC-on is respected.
+  in the Dec 3 recordings). Auto-off decided once per key cycle so a mid-drive manual TC-on is respected.
 - Engine-off sleep (v26, user's choice): 10 s under 500 rpm stops polling, 2 min sleeps even with the bus awake,
   using timer peeks (a CAN wake would wake straight back up). Trade-off accepted: starting the engine from
   key-on/accessory can take up to 20 s before gauges and strip come up; codes with key on/engine off get 2 min.
-- Volts max age 8 s (v25): with the UltraGauge on, PID 42 replies come every ~5.1 s (rec_2026-12-02_1447:
+- Volts max age 8 s (v25): with the UltraGauge on, PID 42 replies come every ~5.1 s (Dec 2 recording:
   3.2, 8.3, 13.4, 18.6 s), so the 2 s age blanked volts 3 s of every 5. Box still never polls while another
   tool is talking; this only holds the UltraGauge's last answer longer. Listen-only with no reply = NO TX as before.
 - Slot-in STFT/LTFT polling with the UltraGauge: NOT built (user picked only the brake bar). Note for later: the

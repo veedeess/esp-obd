@@ -51,7 +51,7 @@ function timerStep(v, t, lon) {
 
 const SM = { spd: 0, vis: [0, 0, 0, 0, 0], rpmS: 0, holdT: null, holdG: [null, null, null, null, null] };
 function stripHex(rpm, mph, gear, now) {          // same drawing rules as the v11 firmware
-  const N = 60, px = Array.from({ length: N }, () => [0, 0, 0]);
+  const N = 80, px = Array.from({ length: N }, () => [0, 0, 0]);
   const bri = (CFG.night ? CFG.briNight : CFG.bri) / 255;
   const put = (i, c, a, top) => {
     if (i < 0 || i >= N) return;

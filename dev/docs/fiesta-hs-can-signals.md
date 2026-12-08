@@ -1,6 +1,6 @@
 # Fiesta 1.6 (US) HS-CAN signal map
 
-HS-CAN 500k on DLC 6/14. Byte numbers start at 0, multi-byte values big-endian. Status as of 2026-12-03 (ESP-OBD v22 recordings 1440/1451, v26 TC toggles 1447 + 1507 Dec 3, v28 switch tests 2057 + 2110 Dec 3, plus v14 parked static test 1724/1727).
+HS-CAN 500k on DLC 6/14. Byte numbers start at 0, multi-byte values big-endian. Status as of 2026-12-08 (ESP-OBD v22 recordings 1440/1451, v26 TC toggles 1447 + 1507 Dec 3, v28 switch tests 2057 + 2110 Dec 3, v31 fill-up 1450/1454 Dec 8, plus v14 parked static test 1724/1727).
 
 ## Confirmed (used by ESP-OBD)
 | ID | Rate | Bytes | Signal | Scaling |
@@ -26,6 +26,7 @@ HS-CAN 500k on DLC 6/14. Byte numbers start at 0, multi-byte values big-endian. 
 | 0x212 | 10 Hz | 4 bit 0 | TC enabled | 1 = on, 0 = off |
 | 0x275 | 10 Hz + extra frame on change | 1 (byte 2 = inverse) | Steering-wheel cruise buttons | byte 1 bits: 0x40 up, 0x80 down, 0x02 left, 0x08 right, 0x01 middle (labels by position; 3 presses each, 2110 Dec 3, engine idling, parked). Byte 2 = byte 1 XOR 0xFF (check byte). Byte 0 top 3 bits = rolling counter (0x00-0xE0 step 0x20). Periodic with a counter, so READ ONLY: never transmit it (the real switch pack sends it constantly). |
 | 0x433 | 10 Hz | 3 bit 0 | Parking (hand) brake | 1 = applied (assumes it was up at the start of 2057). 6 clean transitions at 3.0, 6.3, 9.7, 12.3, 15.6, 17.9 s; the wheel-pulse counters 0x213/0x217 ticked right after the first release (car settling), consistent with 0 = released. |
+| 0x430 | 10 Hz | 0 | Fuel level (filtered) | ~0.5% per count: % ~ 0.48 x raw + 5 vs the fuel-level PID 2F. Steady within a recording. Fill-up test (Dec 8): 16 (0x10) nearly empty, low-fuel light on, engine off -> 197 (0xC5) brim full, PID 2F 99.6%. Matches PID 2F within a few % across 6 recordings at 35-65% (2F itself sloshes). Gallons per count not yet calibrated (needs gallons pumped; tank ~12.4 gal). |
 | 0x433 | 10 Hz | 7 bit 0 | Front headlamps on | 1 = on. Matches the public Mk7.5 wiki (0x433 byte 7 0x01 = front headlamps) and the 2057 switch test (signal "A" below). Mirrored by 0x432 byte 7 (0x40 off, 0x80 on). |
 
 ## Switches not found on HS-CAN / leads (2057 Dec 3, parked)
@@ -75,12 +76,13 @@ The TC setting lives in the radio's menu. The radio's request reaches HS-CAN as 
 - Fuel trims (06/07): no reference available yet (UltraGauge doesn't poll them).
 
 ## Not attributed yet (leads)
-- Fuel: 0x430 b0 fell steadily 166 -> 160 over the 4.5-min 1440 drive while the raw fuel-level PID (2F, very noisy from slosh, 43-100%) averaged ~81%. Candidate for filtered fuel level or fuel used. Test: record ~20 s before and after a fill-up.
-- 0x433 b6 rose 5 -> 78 during the same drive (and resets?). Trip/fuel-used counter candidate.
+- 0x430 b1: also fuel-related, probably the raw (unfiltered) sender: 23 near empty, 251 full, and it moves a lot while driving (230 -> 195 in the 4.5-min 1440 drive, far faster than fuel is used). Not linear with b0 (b1 110-115 at b0 ~89-98).
+- Low-fuel warning light: was on at the end of the "empty" recording (1450, engine off), but no bit on HS-CAN changed with it. The cluster probably decides it from 0x430 b0 itself (~16 counts), or it's on MS-CAN.
+- 0x433 b6 rose 5 -> 78 during the 1440 drive (and resets?). Trip/fuel-used counter candidate.
 - 0x205 b2-3 moves with braking but doesn't track deceleration (corr 0.10).
 - 0x201 b2-3, 0x420 b1-2, 0x090 b0-3, 0x280 b2, 0x2BA b2-3, 0x428 b0-1, 0x4E3 b5: vary, no match yet (0x4E3 b5 bit 5 tracks rpm above ~1,050).
 - 0x400, 0x405 (10 Hz): every byte varies, nothing matches. Possibly multiplexed pages.
-- 0x4FF (1 Hz): all bytes cycle through ~4 values. Multiplexed (VIN/config?). Strip it from any raw recording before sharing publicly.
+- 0x4FF (1 Hz): multiplexed ASCII text pages (bytes are printable characters such as digits and capital letters). Likely VIN, calibration or part-number strings. Strip it from any raw recording before sharing publicly.
 - Counters/checksums, not data: 0x080 b6, 0x090 b0 high nibble, 0x190 b5, 0x211 b7, 0x20E b2, 0x275 b0 top 3 bits.
 - Never changed in any capture: 0x023, 04A, 04B, 265, 2C1, 2C3, 340, 453, 454, 455, 4F1, 5E2 (0x460, 4F2 nearly static). Likely event/status frames for things not exercised. (0x432 does change: headlamps.)
 

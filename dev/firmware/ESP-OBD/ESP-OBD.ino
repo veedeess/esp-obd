@@ -45,7 +45,7 @@
 #include "webpage.h"
 
 // ===================== names / network =====================
-#define FW_VERSION "2026-12-10 v32"
+#define FW_VERSION "2026-12-10 v33"
 #define HOSTNAME  "esp-obd"        // http://esp-obd.local, OTA port name
 #define AP_SSID   "ESP-OBD"
 #define AP_PASS   "your-password"  // WPA2, 8+ characters: set your own (public copy)
@@ -303,11 +303,11 @@ uint32_t mapT = 0;
 uint8_t  hbRaw = 0;                  // v30: 0x433 b3 bit 0 = parking (hand) brake applied (confirmed Dec 3)
 uint32_t hbT = 0;
 // fuel (v32): 0x430 b0 = filtered fuel level, 10 Hz (confirmed Dec 8 fill-up: 16 nearly empty with the low-fuel
-// light on, 197 brim full). Percent is solid; gallons are tentative (10.52 gal pumped over 181 counts, brim full
-// anchored to the 12.4 gal tank), so all the scaling lives in these constants.
+// light on, 197 brim full). Gallons confirmed from the receipt (v33, Dec 10): 10.58 gal pumped over 181 counts,
+// brim full anchored to the 12.4 gal tank.
 uint8_t  fuelRaw = 0;
 uint32_t fuelT = 0, fuelSince = 0;    // fuelSince: start of the current unbroken run of readings
-const float   FUEL_GAL_PER = 0.0581f, FUEL_GAL_OFS = 0.95f, TANK_GAL = 12.4f;
+const float   FUEL_GAL_PER = 0.0585f, FUEL_GAL_OFS = 0.89f, TANK_GAL = 12.4f;   // v33: were 0.0581 / 0.95
 const uint8_t FUEL_LOW_RAW = 18;      // ~2 gal left = FUEL LOW (the car's light was on at 16)
 const uint8_t FUEL_FILL_RISE = 15;    // up 15+ counts (~0.9 gal) from the lowest since the last fill = fill-up
 Tank     tank = {0, 0, {0, 0}, 0, 0};
@@ -2288,7 +2288,7 @@ void logTick(uint32_t now) {
   col(hbKnown(), ",%.0f", hbOn() ? 1 : 0);   // v30: hand brake 1 applied (0x433 b3 bit 0)
   col(fuelOk(), ",%.0f", fuelRaw);           // v32: fuel level raw (0x430 b0)
   col(fuelOk(), ",%.1f", fuelGal(fuelRaw) * 100 / TANK_GAL);   // % of the tank
-  col(fuelOk(), ",%.2f", fuelGal(fuelRaw)); // gallons (tentative scale)
+  col(fuelOk(), ",%.2f", fuelGal(fuelRaw)); // gallons
   recText(0x10, line, n);
 }
 
@@ -2628,7 +2628,7 @@ void blePutLive(uint32_t now) {
   // accepted), bits 4-7 count of finished requests (the page shows each result once when this changes)
   int8_t ts = tcState();
   b[n++] = (ts < 0 ? 0 : ts ? 2 : 1) | ((tcrSt != TCR_IDLE ? 1 : tcrResult) << 2) | ((tcrCount & 15) << 4);
-  // v32, bytes 64-66: fuel gallons x100 (int16, tentative scale), then fuel % of the tank (0-100) + 0x80 when low
+  // v32, bytes 64-66: fuel gallons x100 (int16), then fuel % of the tank (0-100) + 0x80 when low
   // (0xFF = no reading). Demo shows a fixed 7.3 gal.
   bool fo = fuelOk() || cfg.demo;
   float gal = cfg.demo ? 7.3f : fuelGal(fuelRaw);

@@ -1,14 +1,14 @@
 # ESP-OBD — developer handoff (read this first in a new chat)
 
 Everything a new chat needs to keep building ESP-OBD exactly like the previous one. Kept current
-with every revision. Last updated: 2026-12-10, firmware v32, page v24.
+with every revision. Last updated: 2026-12-10, firmware v33, page v25.
 
 ## Current versions
 | Piece | Version | Where |
 |---|---|---|
-| Firmware | v32, `FW_VERSION "2026-12-10 v32"`, `CFG_VER 10` | project doc `ESP-OBD_v32.ino` |
+| Firmware | v33, `FW_VERSION "2026-12-10 v33"`, `CFG_VER 10` | project doc `ESP-OBD_v33.ino` |
 | WiFi files page | webpage.h v12 | project doc `webpage.h` |
-| Phone gauge page | v24, `PAGE_VER '2026-12-10 v24'`, sw.js `CACHE 'esp-obd-v10'` | GitHub `veedeess/esp-obd` (GitHub Pages) |
+| Phone gauge page | v25, `PAGE_VER '2026-12-10 v25'`, sw.js `CACHE 'esp-obd-v11'` | GitHub `veedeess/esp-obd` (GitHub Pages) |
 | Dev kit | this doc + the repo's `dev/devkit/` | repo only since Dec 4 (project `devkit/*` copies are no longer updated) |
 | Preview artifact | page + fake box | the user's published artifact titled "ESP-OBD" (find it with list_artifacts; republish to it, only when the user asks) |
 
@@ -122,12 +122,12 @@ parasitic draw is a known limit; the user's answer is the future C5 board). Ultr
   20 s (`PEEK_MS`, RTC `peekMark`). `peekBoot()` runs first in setup(): listen-only up to 600 ms for 0x201;
   rpm >= 500 -> normal boot; bus quiet -> normal CAN-wake sleep; bus awake, engine off -> peek again. BLE/WiFi/SD/strip
   never start for a peek. Holds: 5 min after power-on, phone on the hotspot, a diag job running.
-- **Fuel (v32)**: 0x430 b0 (`fuelRaw`, fresh 3 s, readings under 8 ignored). Gallons = 0.0581 x raw + 0.95, capped at
-  12.4 (`FUEL_GAL_PER/OFS`, `TANK_GAL`; tentative until the user checks the Dec 8 receipt), % = gal / 12.4. Low at
+- **Fuel (v32)**: 0x430 b0 (`fuelRaw`, fresh 3 s, readings under 8 ignored). Gallons = 0.0585 x raw + 0.89, capped at
+  12.4 (`FUEL_GAL_PER/OFS`, `TANK_GAL`; receipt-confirmed in v33: 10.58 gal over 181 counts), % = gal / 12.4. Low at
   raw <= 18 (`FUEL_LOW_RAW`, ~2 gal; the car's light was on at 16). Tank (`struct Tank`, NVS "tank"): `startRaw`,
   `lowRaw` (lowest since), `miles` (speed integrated with the engine on), `lastMpg`. Fill-up = level 15+ counts
   (`FUEL_FILL_RISE`) above `lowRaw` after 2 s of steady readings, or `/tank?fill=1`; within the first mile a higher
-  level raises `startRaw` (cluster still settling). mpg = miles / ((start - low) x 0.0581), shown after 20 mi and 1
+  level raises `startRaw` (cluster still settling). mpg = miles / ((start - low) x 0.0585), shown after 20 mi and 1
   gal; range = gallons left x (this tank's mpg, else last tank's). Saved every mile, on fill/new low and at sleep.
 - **Freshness**: `fresh(i)` with no age = 2 s (`FRESH_MS`), except volts = 8 s (`FRESH_VOLT_MS`, v25). Used by
   the live packet and the CSV rows, so both follow it. Explicit ages (`fresh(i, 500)` etc.) are unchanged.
@@ -215,7 +215,8 @@ hand_brake v30, fuel v32). New columns go at the end.
   big replies. Unconfirmed fix; the Bench counters show busy/dropped and the last big reply's time.
 - Drives defined by the hand brake (v30, user's request): release = start, pull = end.
 - Fuel features (v32, user picked "everything under fuel"): gauge %, gallons, LOW FUEL, CSV columns, tank mpg and
-  range. Single-drive mpg isn't possible (one count is ~2 miles), so mpg is per tank. Gallons scale tentative.
+  range. Single-drive mpg isn't possible (one count is ~2 miles), so mpg is per tank. Gallons scale
+  confirmed from the Dec 8 receipt in v33 (0.0585 / 0.89, was 0.0581 / 0.95).
 - 80-LED strip (v31, user's new strip): everything scales from NUM_LEDS (rpm range, gear dots, bands, snap/glide).
   The kind-2 preview is 240 bytes, exactly one BLE_FRAG piece at MTU >= 245, fragmented below that. Page needed no
   change (it already used length / 6); fakebox N and the e2e length check (480) follow it. Comments cite dates,

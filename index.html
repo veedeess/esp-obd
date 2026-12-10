@@ -308,7 +308,7 @@
       <label class="row"><span>Turn TC off at every start</span><input type="checkbox" data-k="tcAuto"></label>
 
       <h3 class="sub">Fuel <button type="button" class="qbtn" data-q="hFuel" aria-label="Explain">?</button></h3>
-      <p class="help" id="hFuel" hidden>Fuel level comes from the car's own fuel gauge signal. The percent is solid; gallons are an estimate from one fill-up (12.4 gal tank) until checked against a receipt. Tank mpg is miles since the last fill-up divided by gallons used since then; it shows after about 20 miles and 1 gallon (the signal only moves about 2 miles at a time). Range is gallons left times this tank's mpg, or the last tank's until this one has enough. The box notices a fill-up by itself when the level jumps about a gallon. For a smaller top-off, tap I filled up (twice, so a stray tap can't wipe the tank). LOW FUEL shows at about 2 gallons left. Needs box firmware v32.</p>
+      <p class="help" id="hFuel" hidden>Fuel level comes from the car's own fuel gauge signal. Gallons are scaled from a fill-up receipt (12.4 gal tank). Tank mpg is miles since the last fill-up divided by gallons used since then; it shows after about 20 miles and 1 gallon (the signal only moves about 2 miles at a time). Range is gallons left times this tank's mpg, or the last tank's until this one has enough. The box notices a fill-up by itself when the level jumps about a gallon. For a smaller top-off, tap I filled up (twice, so a stray tap can't wipe the tank). LOW FUEL shows at about 2 gallons left. Needs box firmware v32.</p>
       <p class="hint" id="tankTxt">Needs box firmware v32.</p>
       <div class="bar"><span class="grow"></span><button type="button" id="fillBtn">I filled up</button></div>
     </details>
@@ -543,7 +543,7 @@ function drawBp(p, b) {
   if (f > 0) fr(p, x, y, Math.max(1, Math.round(w * f)), h, WHITE);
 }
 
-// Fuel (v32 firmware): E-to-F bar left of the %, gallons top right (tentative scale). LOW FUEL tag: renderPanel.
+// Fuel (v32 firmware): E-to-F bar left of the %, gallons top right. LOW FUEL tag: renderPanel.
 function drawFuel(p, b) {
   const L = D.fuel != null && Date.now() - lastMsg < 1500;
   const x = b.x + 8, y = b.y + 26, w = 150, h = 16, n = 16, cw = w / n;
@@ -1240,7 +1240,7 @@ function statusLine() {
 // characteristic. Every notification is [kind][flags][payload], flags 0x40 first piece,
 // 0x80 last piece, low 6 bits a running piece number. Kinds: 1 live data, 2 strip pixels,
 // 3 reply "<id> <code> <body>", 4 box info JSON.
-const PAGE_VER = '2026-12-10 v24';
+const PAGE_VER = '2026-12-10 v25';
 const BLE_NAME = 'ESP-OBD';
 const BLE_SVC = '251bd19c-5681-4e39-a7d2-a72479e263ed';
 const BLE_TX  = '9e4e5595-8349-4640-8bad-6d1fff01095c';   // box -> phone

@@ -45,7 +45,7 @@
 #include "webpage.h"
 
 // ===================== names / network =====================
-#define FW_VERSION "2026-12-05 v31"
+#define FW_VERSION "2026-12-10 v32"
 #define HOSTNAME  "esp-obd"        // http://esp-obd.local, OTA port name
 #define AP_SSID   "ESP-OBD"
 #define AP_PASS   "your-password"  // WPA2, 8+ characters: set your own (public copy)
@@ -171,6 +171,11 @@ struct CapItem { twai_message_t m; uint32_t tHi, tLo; bool own; };   // stamp: e
 struct BleReq { char s[256]; };
 struct BleOut { uint8_t kind; std::string data; size_t off; uint8_t frag; uint32_t t0; };   // t0: when queued (v30)
 struct Route  { const char* path; void (*fn)(); };
+struct Tank {                // v32: fuel since the last fill-up, saved in NVS ("tank")
+  uint8_t  startRaw, lowRaw;  // 0x430 b0 at the fill-up / lowest since (0 = never seen)
+  uint8_t  pad[2];
+  float    miles, lastMpg;    // miles since the fill-up; mpg of the tank before (0 = none)
+};
 struct DriveSum {            // one drive, key on to key off (v18). Saved in NVS (last 10) and drives.csv.
   uint32_t start;            // unix time at engine start (0 = clock never set)
   uint32_t durS, moveS, idleS;
@@ -297,6 +302,16 @@ float    mapKpa = 0;                 // 0x364 b1 / 2 = MAP kPa, 33 Hz (confirmed
 uint32_t mapT = 0;
 uint8_t  hbRaw = 0;                  // v30: 0x433 b3 bit 0 = parking (hand) brake applied (confirmed Dec 3)
 uint32_t hbT = 0;
+// fuel (v32): 0x430 b0 = filtered fuel level, 10 Hz (confirmed Dec 8 fill-up: 16 nearly empty with the low-fuel
+// light on, 197 brim full). Percent is solid; gallons are tentative (10.52 gal pumped over 181 counts, brim full
+// anchored to the 12.4 gal tank), so all the scaling lives in these constants.
+uint8_t  fuelRaw = 0;
+uint32_t fuelT = 0, fuelSince = 0;    // fuelSince: start of the current unbroken run of readings
+const float   FUEL_GAL_PER = 0.0581f, FUEL_GAL_OFS = 0.95f, TANK_GAL = 12.4f;
+const uint8_t FUEL_LOW_RAW = 18;      // ~2 gal left = FUEL LOW (the car's light was on at 16)
+const uint8_t FUEL_FILL_RISE = 15;    // up 15+ counts (~0.9 gal) from the lowest since the last fill = fill-up
+Tank     tank = {0, 0, {0, 0}, 0, 0};
+float    tankSavedMi = 0;
 // traction control (v27, confirmed Dec 3). Status works listen-only:
 //   0x212 b4 bit 0 = TC on (10 Hz), backed by 0x211 b5 (0x48 on, 0x00 off, 100 Hz; changes ~60 ms after a request).
 // The radio's menu asks with 0x1A1 (event only, no counter/checksum): a command, then all zeros 23 ms later.
@@ -1249,6 +1264,9 @@ void canRx() {
       radio1A1T = now;
     } else if (id == 0x433 && m.data_length_code >= 4) {     // hand brake, 10 Hz (v30)
       hbRaw = m.data[3]; hbT = now;
+    } else if (id == 0x430 && m.data_length_code >= 1) {     // fuel level (filtered), 10 Hz (v32)
+      if (!fuelT || now - fuelT > 3000) fuelSince = now;
+      fuelRaw = m.data[0]; fuelT = now;
     } else if (id == 0x364 && m.data_length_code >= 2) {     // MAP, kPa
       mapKpa = m.data[1] / 2.0f; mapT = now;
     } else if (id == 0x073 && m.data_length_code >= 4) {     // probable sensor block: yaw?, lateral g?
@@ -2196,7 +2214,7 @@ bool sdMount() {
 const char LOG_COLS[] =
   "ms,rpm,mph,coolant_F,iat_F,adv_deg,tps_pct,load_pct,volts,stft_pct,ltft_pct,gear,lon_g,lat_g,mark,fl_mph,fr_mph,rl_mph,rr_mph,"
   "pedal_pct,gear_pcm,acc_car_lon,acc_car_lat,imu_lon,imu_lat,brake,clutch,steer_deg,steer_raw,yaw_raw,yaw2_raw,"
-  "brkp_20f,brkp_212,map_kpa,tc_on,hand_brake";
+  "brkp_20f,brkp_212,map_kpa,tc_on,hand_brake,fuel_raw,fuel_pct,fuel_gal";
 
 void openLog() {                         // starts a recording (.rec)
   if (logF || !sdMount()) return;
@@ -2237,7 +2255,7 @@ void closeLog() {
 void logTick(uint32_t now) {
   if (!logF || now - lastLogLine < 1000u / cfg.logHz) return;
   lastLogLine = now;
-  char line[320];
+  char line[360];
   int n = snprintf(line, sizeof line, "%lu", (unsigned long)(now - logStart));
   for (int i = 0; i < P_LOGN; i++) {
     if (fresh(i)) n += snprintf(line + n, sizeof line - n, ",%.*f", PID_DEC[i], pv[i]);
@@ -2268,6 +2286,9 @@ void logTick(uint32_t now) {
   col(ok(mapT), ",%.1f", mapKpa);            // MAP kPa (0x364 b1)
   col(tcState() >= 0, ",%.0f", tcState());   // v27: traction control 1 on, 0 off (0x212 b4 bit 0)
   col(hbKnown(), ",%.0f", hbOn() ? 1 : 0);   // v30: hand brake 1 applied (0x433 b3 bit 0)
+  col(fuelOk(), ",%.0f", fuelRaw);           // v32: fuel level raw (0x430 b0)
+  col(fuelOk(), ",%.1f", fuelGal(fuelRaw) * 100 / TANK_GAL);   // % of the tank
+  col(fuelOk(), ",%.2f", fuelGal(fuelRaw)); // gallons (tentative scale)
   recText(0x10, line, n);
 }
 
@@ -2284,12 +2305,68 @@ void exitRun() {
   Serial.println("Engine off");
 }
 
+// ===================== fuel tank mpg and range (v32) =====================
+// The fuel byte moves ~0.06 gal (~2 miles) per count, useless for one drive but fine over a tank: miles since the
+// last fill-up / gallons used since. A rise of FUEL_FILL_RISE counts from the lowest level since starts a new tank
+// (fill-up seen at key-on or with the engine running); Setup has an "I filled up" button for small top-offs.
+bool  fuelOk()         { return fuelT && millis() - fuelT < 3000 && fuelRaw >= 8; }
+float fuelGal(int raw) { return constrain(FUEL_GAL_PER * raw + FUEL_GAL_OFS, 0.0f, TANK_GAL); }
+float tankUsed()       { return tank.startRaw > tank.lowRaw ? (tank.startRaw - tank.lowRaw) * FUEL_GAL_PER : 0; }
+float tankMpg()        { float u = tankUsed(); return (u >= 1.0f && tank.miles >= 20) ? tank.miles / u : 0; }   // 0 = too early
+float tankRange() {                                       // miles to empty, -1 = unknown
+  float m = tankMpg() > 0 ? tankMpg() : tank.lastMpg;
+  return (fuelOk() && m > 0) ? fuelGal(fuelRaw) * m : -1;
+}
+void tankSave() { prefs.putBytes("tank", &tank, sizeof tank); tankSavedMi = tank.miles; }
+void tankLoad() {
+  if (prefs.getBytesLength("tank") == sizeof tank) prefs.getBytes("tank", &tank, sizeof tank);
+  tankSavedMi = tank.miles;
+}
+void tankFill(const char* why) {                          // a new tank starts at the current level
+  float m = tankMpg();
+  if (m > 0) tank.lastMpg = m;
+  tank.startRaw = tank.lowRaw = fuelRaw; tank.miles = 0;
+  tankSave();
+  char ev[64];
+  snprintf(ev, sizeof ev, "Fill-up (%s): fuel %u = %.1f gal", why, fuelRaw, fuelGal(fuelRaw));
+  recText(0x12, ev, strlen(ev));
+  Serial.println(ev);
+}
+void tankTick(uint32_t now) {
+  if (cfg.demo) return;
+  static uint32_t last = 0;
+  uint32_t dt = now - last;
+  if (dt < 100) return;                                   // 10 Hz
+  last = now;
+  if (dt > 500) dt = 500;
+  if (fresh(P_RPM, 1000) && pv[P_RPM] >= ENGINE_ON_RPM && fresh(P_SPD, 1000)) tank.miles += pv[P_SPD] * dt / 3600000.0f;
+  if (fuelOk() && now - fuelSince >= 2000) {             // 2 s of steady readings first (key-on settling)
+    if (!tank.startRaw) tankFill("first reading");
+    else if (fuelRaw >= tank.lowRaw + FUEL_FILL_RISE) tankFill("level rose");
+    else if (fuelRaw > tank.startRaw && tank.miles < 1.0f) { tank.startRaw = tank.lowRaw = fuelRaw; tankSave(); }   // still settling after a fill
+    else if (fuelRaw < tank.lowRaw) { tank.lowRaw = fuelRaw; tankSave(); }
+  }
+  if (tank.miles - tankSavedMi >= 1.0f) tankSave();      // flash write once a mile at most
+}
+
+void handleTank() {                       // /tank?fill=1 = "I just filled up"; /tank alone = status
+  if (hasA("fill")) {
+    if (!fuelOk()) { reply(409, "text/plain", "No fuel reading (key on?)"); return; }
+    tankFill("by hand");
+  }
+  char b[160];
+  snprintf(b, sizeof b, "{\"raw\":%u,\"start\":%u,\"low\":%u,\"mi\":%.1f,\"used\":%.2f,\"mpg\":%.1f,\"last\":%.1f,\"range\":%.0f}",
+           fuelOk() ? fuelRaw : 0, tank.startRaw, tank.lowRaw, tank.miles, tankUsed(), tankMpg(), tank.lastMpg, tankRange());
+  reply(200, "application/json", b);
+}
+
 // peek = the bus is still awake (key on / accessory): wake on a timer every PEEK_MS instead of on CAN
 // traffic, which would wake the box straight back up. Otherwise wake on the first CAN bit as usual.
 void goSleep(bool peek) {
   Serial.println(peek ? "Engine off 2 min, bus still awake: sleeping, checking every 20 s"
                       : "Bus quiet: deep sleep until CAN traffic");
   driveEnd(millis(), "the box going to sleep");
+  tankSave();
   closeLog();
   capStop();
   strip.clear(); ledShow();
@@ -2551,6 +2628,12 @@ void blePutLive(uint32_t now) {
   // accepted), bits 4-7 count of finished requests (the page shows each result once when this changes)
   int8_t ts = tcState();
   b[n++] = (ts < 0 ? 0 : ts ? 2 : 1) | ((tcrSt != TCR_IDLE ? 1 : tcrResult) << 2) | ((tcrCount & 15) << 4);
+  // v32, bytes 64-66: fuel gallons x100 (int16, tentative scale), then fuel % of the tank (0-100) + 0x80 when low
+  // (0xFF = no reading). Demo shows a fixed 7.3 gal.
+  bool fo = fuelOk() || cfg.demo;
+  float gal = cfg.demo ? 7.3f : fuelGal(fuelRaw);
+  i16(gal, 100, fo);
+  b[n++] = fo ? (uint8_t)(lroundf(gal * 100 / TANK_GAL) | (!cfg.demo && fuelRaw <= FUEL_LOW_RAW ? 0x80 : 0)) : 0xFF;
   bleQueue(1, b, n, true);
 }
 
@@ -2572,12 +2655,13 @@ void bleTick(uint32_t now) {
     }
     if (now - tInfo >= 1000) {
       tInfo = now;
-      char j[300];
+      char j[360];
       int n = snprintf(j, sizeof j,
         "{\"log\":\"%s\",\"mode\":\"Bluetooth\",\"ssid\":\"%s\",\"ip\":\"192.168.4.1\",\"host\":\"%s.local\",\"cli\":0,"
-        "\"fw\":\"%s\",\"mtu\":%u,\"files\":1,\"bt\":[%lu,%lu,%lu,%lu]}",
+        "\"fw\":\"%s\",\"mtu\":%u,\"files\":1,\"bt\":[%lu,%lu,%lu,%lu],\"tank\":[%.1f,%.2f,%.1f,%.1f,%.0f]}",
         logName[0] ? logName + 1 : "", AP_SSID, HOSTNAME, FW_VERSION, (unsigned)bleMtu,
-        (unsigned long)bleBusyN, (unsigned long)bleDropN, (unsigned long)bleBigBytes, (unsigned long)bleBigMs);
+        (unsigned long)bleBusyN, (unsigned long)bleDropN, (unsigned long)bleBigBytes, (unsigned long)bleBigMs,
+        tank.miles, tankUsed(), tankMpg(), tank.lastMpg, tankRange());   // v32 tank: mi, gal used, mpg, last tank mpg, range
       bleQueue(4, (const uint8_t*)j, n, true);
     }
   }
@@ -2997,7 +3081,7 @@ const Route BLE_ROUTES[] = {
   {"/log", handleLogCmd}, {"/mark", handleMark}, {"/dtc", handleDtc}, {"/mods", handleMods},
   {"/canids", handleCanIds}, {"/cap", handleCap}, {"/selftest", handleSelfTest}, {"/time", handleTime},
   {"/shift", handleShift}, {"/drives", handleDrives}, {"/files", handleFiles},
-  {"/tc", handleTc}, {"/logs", handleLogs}, {"/del", handleDelete}, {"/get", handleGet},
+  {"/tc", handleTc}, {"/logs", handleLogs}, {"/del", handleDelete}, {"/get", handleGet}, {"/tank", handleTank},
 };
 
 String urlDecode(const char* s, size_t n) {
@@ -3107,6 +3191,7 @@ void setup() {
   for (int i = 0; i < 3; i++) strcpy(dgList[i], "null");
   loadMods();
   driveLoad();
+  tankLoad();
 
   // Radio first, before CAN and SD take their memory: Bluetooth normally, the hotspot in Files mode.
   // If Bluetooth can't start (or crashed starting last boot), fall back to Files mode so the box can
@@ -3192,6 +3277,7 @@ void loop() {
   gearTick();
   shiftTick(now);
   driveTick(now);
+  tankTick(now);
   timerTick(now);
   dimTick(now);
   busHealthTick(now);

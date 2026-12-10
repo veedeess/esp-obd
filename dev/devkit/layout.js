@@ -28,7 +28,7 @@ let bad = 0; const ok = (c, m) => { console.log((c ? 'PASS ' : 'FAIL ') + m); if
   const order = await p.$$eval('#tab-setup > details.sec > summary', s => s.map(x => { const c = x.cloneNode(true); c.querySelectorAll('.badge').forEach(b => b.remove()); return c.textContent.trim(); }).join('|'));
   ok(order === 'Recording|Files & firmware|Car connection|Gauge look & shift light|Car setup|Check engine & modules|Bench & system', 'Setup order: ' + order);
   ok(await p.$$eval('#tab-setup details[data-sec=look] h3.sub', h => h.map(x => x.textContent.replace('?', '').trim()).join('|')) === 'Gauge look|Shift light', 'look + shift light nested');
-  ok(await p.$$eval('#tab-setup details[data-sec=carsetup] h3.sub', h => h.map(x => x.textContent.replace('?', '').trim()).join('|')) === 'Gears|Motion sensor|Traction control', 'car setup nested');
+  ok(await p.$$eval('#tab-setup details[data-sec=carsetup] h3.sub', h => h.map(x => x.textContent.replace('?', '').trim()).join('|')) === 'Gears|Motion sensor|Traction control|Fuel', 'car setup nested');
   // ? buttons: explainers hidden, open in place, every ? points at something
   ok(await p.evaluate(() => [...document.querySelectorAll('.qbtn')].every(b => document.getElementById(b.dataset.q))), 'every ? has its explainer');
   ok(await p.evaluate(() => [...document.querySelectorAll('.help')].every(h => h.hidden)), 'explainers start hidden');

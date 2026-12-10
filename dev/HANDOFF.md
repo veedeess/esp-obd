@@ -1,14 +1,14 @@
 # ESP-OBD — developer handoff (read this first in a new chat)
 
 Everything a new chat needs to keep building ESP-OBD exactly like the previous one. Kept current
-with every revision. Last updated: 2026-12-05, firmware v31, page v23.
+with every revision. Last updated: 2026-12-10, firmware v32, page v24.
 
 ## Current versions
 | Piece | Version | Where |
 |---|---|---|
-| Firmware | v31, `FW_VERSION "2026-12-05 v31"`, `CFG_VER 10` | project doc `ESP-OBD_v31.ino` |
+| Firmware | v32, `FW_VERSION "2026-12-10 v32"`, `CFG_VER 10` | project doc `ESP-OBD_v32.ino` |
 | WiFi files page | webpage.h v12 | project doc `webpage.h` |
-| Phone gauge page | v23, `PAGE_VER '2026-12-04 v23'`, sw.js `CACHE 'esp-obd-v9'` | GitHub `veedeess/esp-obd` (GitHub Pages) |
+| Phone gauge page | v24, `PAGE_VER '2026-12-10 v24'`, sw.js `CACHE 'esp-obd-v10'` | GitHub `veedeess/esp-obd` (GitHub Pages) |
 | Dev kit | this doc + the repo's `dev/devkit/` | repo only since Dec 4 (project `devkit/*` copies are no longer updated) |
 | Preview artifact | page + fake box | the user's published artifact titled "ESP-OBD" (find it with list_artifacts; republish to it, only when the user asks) |
 
@@ -80,7 +80,7 @@ I2C GPIO6/7 (mounted on a sloped panel, auto-leveled); SD SPI CS3 MOSI20 SCK8 MI
 status LED GPIO2 active-LOW. 12 V from DLC pin 16 via buck feeds board + strip (strip is always powered:
 parasitic draw is a known limit; the user's answer is the future C5 board). UltraGauge shares the bus on a splitter.
 
-## Firmware architecture (v30)
+## Firmware architecture (v32)
 - **Two boot modes** (BLE + WiFi don't fit in the C3's RAM together): Bluetooth mode (normal, ~80 KB free) and
   Files mode (hotspot ESP-OBD + web server + ArduinoOTA, BLE off, ~77 KB free). Switch via BLE route `/files`
   (RTC_NOINIT `bootMark`, software restart, phone clock kept). Back to BT when the phone leaves the WiFi (20 s),
@@ -122,6 +122,13 @@ parasitic draw is a known limit; the user's answer is the future C5 board). Ultr
   20 s (`PEEK_MS`, RTC `peekMark`). `peekBoot()` runs first in setup(): listen-only up to 600 ms for 0x201;
   rpm >= 500 -> normal boot; bus quiet -> normal CAN-wake sleep; bus awake, engine off -> peek again. BLE/WiFi/SD/strip
   never start for a peek. Holds: 5 min after power-on, phone on the hotspot, a diag job running.
+- **Fuel (v32)**: 0x430 b0 (`fuelRaw`, fresh 3 s, readings under 8 ignored). Gallons = 0.0581 x raw + 0.95, capped at
+  12.4 (`FUEL_GAL_PER/OFS`, `TANK_GAL`; tentative until the user checks the Dec 8 receipt), % = gal / 12.4. Low at
+  raw <= 18 (`FUEL_LOW_RAW`, ~2 gal; the car's light was on at 16). Tank (`struct Tank`, NVS "tank"): `startRaw`,
+  `lowRaw` (lowest since), `miles` (speed integrated with the engine on), `lastMpg`. Fill-up = level 15+ counts
+  (`FUEL_FILL_RISE`) above `lowRaw` after 2 s of steady readings, or `/tank?fill=1`; within the first mile a higher
+  level raises `startRaw` (cluster still settling). mpg = miles / ((start - low) x 0.0581), shown after 20 mi and 1
+  gal; range = gallons left x (this tank's mpg, else last tank's). Saved every mile, on fill/new low and at sleep.
 - **Freshness**: `fresh(i)` with no age = 2 s (`FRESH_MS`), except volts = 8 s (`FRESH_VOLT_MS`, v25). Used by
   the live packet and the CSV rows, so both follow it. Explicit ages (`fresh(i, 500)` etc.) are unchanged.
 - **Settings**: `struct Config` saved as bytes in NVS. Append new fields at the end (older saves load with
@@ -136,7 +143,7 @@ Notifications on BLE_TX: `[kind][flags][payload]`, flags 0x40 first / 0x80 last 
 Kinds: 1 live (binary, 20 Hz), 2 strip pixels (RGB x NUM_LEDS = 240 bytes at 80; the page counts LEDs from the length), 3 reply `"<id> <code> <body>"`, 4 info JSON (1 Hz),
 5 file data for a download (v28): `[u32 offset][data]`.
 Requests written to BLE_RX: `"<id> <path>?<query>"`. Routes (also served over WiFi): `/cfg /save /zero /t0 /log
-/mark /dtc /mods /canids /cap /selftest /time /shift /drives /files /tc /logs /del /get`. The page's `BLE_API` set must list them.
+/mark /dtc /mods /canids /cap /selftest /time /shift /drives /files /tc /logs /del /get /tank`. The page's `BLE_API` set must list them.
 WiFi-only: `/ /status /bt /fw /dl`.
 
 Live packet (little-endian, int16 0x8000 = no value), 64 bytes:
@@ -149,6 +156,8 @@ Live packet (little-endian, int16 0x8000 = no value), 64 bytes:
 - 58 shift count u8, 59-60 MAP kPa x10 (v24), 61-62 brake pressure raw (v24; page shows /100 as "bar", unverified)
 - 63 traction control (v27): bits 0-1 TC (0 unknown, 1 off, 2 on), bits 2-3 request (1 sending, 2 confirmed,
   3 not accepted), bits 4-7 finished-request count (page toasts each result once)
+- 64-65 fuel gallons x100 (v32, int16), 66 fuel % (0-100) + 0x80 when low, 0xFF = no reading (packet is 67 bytes)
+Info JSON (kind 4) also has `tank:[miles, gal used, mpg (0 = not yet), last tank mpg, range mi (-1 = unknown)]` (v32).
 
 ## .rec recording format
 `"ESPOBDR1"`, u32 header length, header text (key=value: format, fw, start_unix, tz_offset_min, can_mode, log_hz,
@@ -157,7 +166,8 @@ time_unit_us=10, columns=..., settings=<cfg JSON>), then records `[type u8][t u3
 0x10 decoded CSV row `[len u16][text]`, 0x11 mark `[n u16]`, 0x12 note `[len u16][text]`, 0x13 clock `[unix u32][us u32]`.
 CSV columns (v24): `ms,rpm,mph,coolant_F,iat_F,adv_deg,tps_pct,load_pct,volts,stft_pct,ltft_pct,gear,lon_g,lat_g,
 mark,fl_mph,fr_mph,rl_mph,rr_mph,pedal_pct,gear_pcm,acc_car_lon,acc_car_lat,imu_lon,imu_lat,brake,clutch,
-steer_deg,steer_raw,yaw_raw,yaw2_raw,brkp_20f,brkp_212,map_kpa,tc_on,hand_brake` (tc_on v27, hand_brake v30). New columns go at the end.
+steer_deg,steer_raw,yaw_raw,yaw2_raw,brkp_20f,brkp_212,map_kpa,tc_on,hand_brake,fuel_raw,fuel_pct,fuel_gal` (tc_on v27,
+hand_brake v30, fuel v32). New columns go at the end.
 
 ## Phone page notes
 - Gauges canvas: 320 x 300 virtual px, uppercase 5x7 font only (digits, A-Z, `- . % / °`). Row 4: MAP (kPa +
@@ -175,6 +185,11 @@ steer_deg,steer_raw,yaw_raw,yaw2_raw,brkp_20f,brkp_212,map_kpa,tc_on,hand_brake`
   Gauge look picker, or swipe sideways on the gauges. Colorblind rule: every state has a word or shape too.
 - TC (v20): Gauges tab bar "Traction control ON/OFF" + Turn TC off/on button (v27 firmware only); TC OFF tag on the
   8-bit panel (RPM box), lamp on Analog, telltale on Retro VFD. Setup > Traction control has the auto-off checkbox.
+- Fuel (v24): 8-bit panel has a 5th row (FUEL, full width: 16-cell E-F bar, %, gallons top right, amber LOW FUEL tag;
+  panel is now 320 x 360). Analog: FUEL edgewise bar between speedo and VAC/VOLTS (amber when low) + LOW FUEL lamp
+  under BRAKE. Retro VFD: 8th bar FUEL (bars pitch 43, all slabs amber when low) + LOW FUEL telltale (`VTT` entries
+  take an optional text scale). Line under the gauges (`#fuelBar`): gallons, mpg (or last tank's), range.
+  Setup > Car setup > Fuel: tank text (`fillTank()`) and a two-tap "I filled up" (`/tank?fill=1`).
 - Strip button in the header shows only while connected (no room next to Connect).
 - Layout (v21, user's design): status line on its own full-width row under the header buttons (never clipped).
   Tabs: Gauges | G-meter | Drives | Setup. Setup groups, in the user's order: Recording, Files & firmware,
@@ -199,6 +214,8 @@ steer_deg,steer_raw,yaw_raw,yaw2_raw,brkp_20f,brkp_212,map_kpa,tc_on,hand_brake`
   went out as 514-byte notifications. v30 caps pieces at 240 bytes, stops silent drops, and the page waits 15 s for
   big replies. Unconfirmed fix; the Bench counters show busy/dropped and the last big reply's time.
 - Drives defined by the hand brake (v30, user's request): release = start, pull = end.
+- Fuel features (v32, user picked "everything under fuel"): gauge %, gallons, LOW FUEL, CSV columns, tank mpg and
+  range. Single-drive mpg isn't possible (one count is ~2 miles), so mpg is per tank. Gallons scale tentative.
 - 80-LED strip (v31, user's new strip): everything scales from NUM_LEDS (rpm range, gear dots, bands, snap/glide).
   The kind-2 preview is 240 bytes, exactly one BLE_FRAG piece at MTU >= 245, fragmented below that. Page needed no
   change (it already used length / 6); fakebox N and the e2e length check (480) follow it. Comments cite dates,

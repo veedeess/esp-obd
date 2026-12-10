@@ -150,6 +150,7 @@
     <canvas id="tcv" aria-label="Gauges" hidden></canvas>
     <div class="bar" id="tcBar" hidden><span class="grow" id="tcTxt">Traction control</span>
       <button type="button" id="tcBtn">Turn TC off</button></div>
+    <div class="bar" id="fuelBar" hidden><span class="grow" id="fuelTxt">Fuel</span></div>
     <p class="hint" id="txHint" hidden>Listen-only: advance and volts need Transmit on (Setup, Car connection). Everything else comes from the car's own broadcasts.</p>
   </div>
 
@@ -305,6 +306,11 @@
       <h3 class="sub">Traction control <button type="button" class="qbtn" data-q="hTc" aria-label="Explain">?</button></h3>
       <p class="help" id="hTc" hidden>Once per key cycle, 8 s after the engine starts, if TC is on the box asks for TC off the same way the radio's menu does. If you turn TC back on during the drive, it stays on. Needs Transmit on (Car connection). Leave this off until the TC button on the Gauges tab has worked in your car. Needs box firmware v27.</p>
       <label class="row"><span>Turn TC off at every start</span><input type="checkbox" data-k="tcAuto"></label>
+
+      <h3 class="sub">Fuel <button type="button" class="qbtn" data-q="hFuel" aria-label="Explain">?</button></h3>
+      <p class="help" id="hFuel" hidden>Fuel level comes from the car's own fuel gauge signal. The percent is solid; gallons are an estimate from one fill-up (12.4 gal tank) until checked against a receipt. Tank mpg is miles since the last fill-up divided by gallons used since then; it shows after about 20 miles and 1 gallon (the signal only moves about 2 miles at a time). Range is gallons left times this tank's mpg, or the last tank's until this one has enough. The box notices a fill-up by itself when the level jumps about a gallon. For a smaller top-off, tap I filled up (twice, so a stray tap can't wipe the tank). LOW FUEL shows at about 2 gallons left. Needs box firmware v32.</p>
+      <p class="hint" id="tankTxt">Needs box firmware v32.</p>
+      <div class="bar"><span class="grow"></span><button type="button" id="fillBtn">I filled up</button></div>
     </details>
 
     <details class="sec" data-sec="codes">
@@ -485,6 +491,12 @@ function renderPanel(p, vals, advance) {
     fr(p, bx, 4, tw + 8, 20, '#d42a2a');
     drawText(p, 'BRAKE', bx + 4, 7, 2, WHITE);
   }
+  // low fuel (v32 firmware): amber tag with the words, top right of the FUEL box
+  if (p === gauges && D.flow && D.fuel != null && Date.now() - lastMsg < 1500) {
+    const tw = textWidth('LOW FUEL', 2), tx = 320 - 6 - tw - 8;
+    fr(p, tx, 302, tw + 8, 18, '#ffb000');
+    drawText(p, 'LOW FUEL', tx + 4, 304, 2, BLACK);
+  }
   fr(p, p.W - 1, 0, 1, p.H, WHITE);
   fr(p, 0, p.H - 1, p.W, 1, WHITE);
 }
@@ -502,7 +514,8 @@ const gauges = makePanel($('#lcd'), 320, [
   { key: 'adv',  x: 0,   y: 180, w: 160, h: 60,  label: 'IGN ADV',  unit: '°',  tmpl: '###.#', padB: 5, d: SMALL },
   { key: 'tps',  x: 160, y: 180, w: 160, h: 60,  label: 'THROTTLE', unit: '%',  tmpl: '###',   padB: 5, d: SMALL },
   { key: 'map',  x: 0,   y: 240, w: 160, h: 60,  label: 'MAP',      unit: 'KPA', tmpl: '###',  padB: 5, d: SMALL, draw: drawVac },
-  { key: 'bp',   x: 160, y: 240, w: 160, h: 60,  label: 'BRAKE',    unit: 'BAR', tmpl: '##',   padB: 5, d: SMALL, draw: drawBp }
+  { key: 'bp',   x: 160, y: 240, w: 160, h: 60,  label: 'BRAKE',    unit: 'BAR', tmpl: '##',   padB: 5, d: SMALL, draw: drawBp },
+  { key: 'fuel', x: 0,   y: 300, w: 320, h: 60,  label: 'FUEL',     unit: '%',  tmpl: '###',   padB: 5, d: SMALL, draw: drawFuel }
 ]);
 
 // Vacuum next to MAP, against the outside pressure. That's read as MAP with the key on and the
@@ -530,6 +543,19 @@ function drawBp(p, b) {
   if (f > 0) fr(p, x, y, Math.max(1, Math.round(w * f)), h, WHITE);
 }
 
+// Fuel (v32 firmware): E-to-F bar left of the %, gallons top right (tentative scale). LOW FUEL tag: renderPanel.
+function drawFuel(p, b) {
+  const L = D.fuel != null && Date.now() - lastMsg < 1500;
+  const x = b.x + 8, y = b.y + 26, w = 150, h = 16, n = 16, cw = w / n;
+  for (let i = 0; i < n; i++)
+    fr(p, Math.round(x + i * cw), y, Math.round(cw) - 2, h, L && (i + 0.5) / n <= D.fuel / 100 ? WHITE : '#3a3a3a');
+  drawText(p, 'E', x, y + h + 4, 1, '#b4b4b4');
+  drawText(p, 'F', x + w - 2 - textWidth('F', 1), y + h + 4, 1, '#b4b4b4');
+  if (!L || D.flow || D.fgal == null) return;
+  const t = `${D.fgal.toFixed(1)} GAL`;
+  drawText(p, t, b.x + b.w - PAD_R - textWidth(t, 1), b.y + 12, 1, '#b4b4b4');
+}
+
 const num = (v, dec = 0) => {
   if (v == null) return null;
   const s = dec ? v.toFixed(dec) : String(Math.round(v));
@@ -540,7 +566,7 @@ function gaugeVals() {
   return {
     rpm: num(D.rpm), mph: num(D.mph), gear: D.gear > 0 ? String(D.gear) : '-',
     ect: num(D.ect), iat: num(D.iat), volt: num(D.volt, 1), adv: num(D.adv, 1), tps: num(D.tps),
-    map: num(D.map), bp: num(D.bp)
+    map: num(D.map), bp: num(D.bp), fuel: num(D.fuel)
   };
 }
 
@@ -639,7 +665,8 @@ const AN = {
   adv:  { cx: 300, cy: 548, r: 41,  a0: Math.PI, a1: TAU, semi: 1 }
 };
 const ANG = (d, f) => d.a0 + f * (d.a1 - d.a0);
-const AN_BARS = [{ k: 'tps', lab: 'THR', x: 10 }, { k: 'bp', lab: 'BRK', x: 326 }];
+const AN_BARS = [{ k: 'tps', lab: 'THR', x: 10 }, { k: 'bp', lab: 'BRK', x: 326 },
+  { k: 'fuel', lab: 'FUEL', x: 213, y: 318, h: 140, w: 20 }];   // fuel (v32) in the gap between speedo and VAC/VOLTS
 const AN_BAR = { y: 186, h: 88, w: 24 };
 
 function anShape(c, d, rr, ext) {
@@ -744,10 +771,11 @@ function anStatic(c, gl) {
   semi(AN.adv, 12, 6, [[0, '-10'], [0.5, '20'], [1, '50']], 'IGN ADV');
 
   // throttle and brake pressure as edgewise meters in the tach's lower corners
-  for (const b of AN_BARS) {
-    anWin(c, b.x, AN_BAR.y, AN_BAR.w, AN_BAR.h);
-    for (let i = 1; i < 4; i++) c.fillStyle = '#4a4a4a', c.fillRect(b.x + 2, AN_BAR.y + AN_BAR.h * i / 4, AN_BAR.w - 4, 1);
-    txt(c, b.lab, b.x + AN_BAR.w / 2, AN_BAR.y - 9, 10, '#9c9c9c');
+  for (const b0 of AN_BARS) {
+    const b = { ...AN_BAR, ...b0 };
+    anWin(c, b.x, b.y, b.w, b.h);
+    for (let i = 1; i < 4; i++) c.fillStyle = '#4a4a4a', c.fillRect(b.x + 2, b.y + b.h * i / 4, b.w - 4, 1);
+    txt(c, b.lab, b.x + b.w / 2, b.y - 9, 10, '#9c9c9c');
   }
 
   // glass: a soft highlight across the top of each round dial
@@ -805,21 +833,23 @@ function anDraw(c, dt, ts, L, sw) {
   semiVal(AN.adv, ntx('adv') ? 'NO TX' : has(D.adv) ? D.adv.toFixed(1) : '--', ntx('adv') ? '' : '°');
 
   // edgewise bars
-  for (const b of AN_BARS) {
+  for (const b0 of AN_BARS) {
+    const b = { ...AN_BAR, ...b0 };
     const v = D[b.k], f = clamp(needle('bar' + b.k, fr(v, 0, 100), dt, 22, 0.9), 0, 1);
-    const h = Math.round((AN_BAR.h - 4) * f);
+    const h = Math.round((b.h - 4) * f), low = b.k === 'fuel' && L && D.flow;
     if (h > 0) {
-      const g = c.createLinearGradient(b.x, 0, b.x + AN_BAR.w, 0);
-      g.addColorStop(0, '#9a9a9a'); g.addColorStop(0.5, '#fff'); g.addColorStop(1, '#9a9a9a');
-      c.fillStyle = g; c.fillRect(b.x + 3, AN_BAR.y + AN_BAR.h - 2 - h, AN_BAR.w - 6, h);
+      const g = c.createLinearGradient(b.x, 0, b.x + b.w, 0);
+      g.addColorStop(0, low ? '#a06e00' : '#9a9a9a'); g.addColorStop(0.5, low ? '#ffb000' : '#fff'); g.addColorStop(1, low ? '#a06e00' : '#9a9a9a');
+      c.fillStyle = g; c.fillRect(b.x + 3, b.y + b.h - 2 - h, b.w - 6, h);
     }
-    txt(c, has(v) ? String(Math.round(v)) + (b.k === 'tps' ? '%' : '') : '--', b.x + AN_BAR.w / 2, AN_BAR.y + AN_BAR.h + 11, 12, '#f2f2f2');
+    txt(c, has(v) ? String(Math.round(v)) + (b.k === 'bp' ? '' : '%') : '--', b.x + b.w / 2, b.y + b.h + 11, 12, '#f2f2f2');
   }
 
   // warning lamps: the word is the signal, the color is extra
   anLamp(c, 8, 8, 66, 22, 'CHECK', L && D.mil, '#ffb000', '#000');
   anLamp(c, 286, 8, 66, 22, 'BRAKE', L && D.brake, '#e0281e', '#fff');
   if (D.tc != null || !L) anLamp(c, 8, 34, 66, 22, 'TC OFF', L && D.tc === 0, '#ffb000', '#000');
+  if (D.fuel != null || !L) anLamp(c, 286, 34, 66, 22, 'LOW FUEL', L && D.flow, '#ffb000', '#000');
 
   // needles last, on top
   anNeedle(c, T, needle('tach', fr(D.rpm, 0, 8000), dt, 26, 0.72), 0.86);
@@ -839,7 +869,7 @@ const VN = 40;                                         // tach segments, 200 rpm
 const VRED = Math.round(6500 / 200);                   // first redline segment
 const vx = t => 16 + 326 * t, ve = t => 1 - (1 - t) * (1 - t);
 const vyb = t => 170 - 104 * ve(t), vth = t => 20 + 30 * t;
-const VTT = [['CHECK', 16, 12], ['BRAKE', 84, 12], ['SHIFT', 16, 38], ['LISTEN', 84, 38], ['TC OFF', 16, 64]];
+const VTT = [['CHECK', 16, 12], ['BRAKE', 84, 12], ['SHIFT', 16, 38], ['LISTEN', 84, 38], ['TC OFF', 16, 64], ['LOW FUEL', 84, 64, 1.15]];
 const VBARS = [
   { k: 'ect', lab: 'COOL', lo: 100, hi: 260, warn: 230, fmt: v => num(v) },
   { k: 'iat', lab: 'IAT', lo: -20, hi: 140, fmt: v => num(v) },
@@ -847,9 +877,10 @@ const VBARS = [
   { k: 'adv', lab: 'ADV', lo: -10, hi: 50, fmt: v => Math.abs(v) < 9.95 ? num(v, 1) : num(v) },
   { k: 'tps', lab: 'THR', lo: 0, hi: 100, fmt: v => num(v) },
   { k: 'vac', lab: 'VAC', lo: 0, hi: 30, fmt: v => num(v, 1) },
-  { k: 'bp', lab: 'BRK', lo: 0, hi: 100, fmt: v => num(v) }
+  { k: 'bp', lab: 'BRK', lo: 0, hi: 100, fmt: v => num(v) },
+  { k: 'fuel', lab: 'FUEL', lo: 0, hi: 100, fmt: v => num(v) }      // v32; all slabs amber when low
 ];
-const VB = { x0: 9, pitch: 49, vy: 356, top: 384, bot: 556, n: 16, ly: 562 };
+const VB = { x0: 9, pitch: 43, vy: 356, top: 384, bot: 556, n: 16, ly: 562 };
 const vfLv = new Float32Array(VN);
 const vfPeak = { i: 0, t: 0 };
 
@@ -935,7 +966,7 @@ function vfStatic(c, gl) {
   vfBox(litDim, 244, 190, 100, 146);
   vfText(litDim, 'GEAR', 294 - vfTW('GEAR', 1.6) / 2, 197, 1.6);
   vfCells(gC, 1, 265, 222, 52, 100, 12, 0);
-  for (const [s, x, y] of VTT) { vfBox(gC, x, y, 60, 20); vfText(gC, s, x + 30 - vfTW(s, 1.4) / 2, y + 5, 1.4); }
+  for (const [s, x, y, k = 1.4] of VTT) { vfBox(gC, x, y, 60, 20); vfText(gC, s, x + 30 - vfTW(s, k) / 2, y + 9.9 - 3.5 * k, k); }
   VBARS.forEach((b, i) => {
     const x = VB.x0 + i * VB.pitch;
     vfCells(gC, 3, x + 8, VB.vy, 9, 20, 2.6, 3, true);
@@ -989,10 +1020,10 @@ function vfDraw(c, dt, ts, L, sw) {
   vfDigit(gp, has(D.gear) && D.gear > 0 ? String(D.gear) : '-', 265, 222, 52, 100, 12);
 
   // warning words
-  const on = { CHECK: L && D.mil, BRAKE: L && D.brake, SHIFT: shift, LISTEN: L && D.lo, 'TC OFF': L && D.tc === 0 };
-  for (const [s, x, y] of VTT) if (on[s]) {
+  const on = { CHECK: L && D.mil, BRAKE: L && D.brake, SHIFT: shift, LISTEN: L && D.lo, 'TC OFF': L && D.tc === 0, 'LOW FUEL': L && D.flow };
+  for (const [s, x, y, k = 1.4] of VTT) if (on[s]) {
     const P = s === 'LISTEN' ? C1 : A1;
-    vfBox(P, x, y, 60, 20); vfText(P, s, x + 30 - vfTW(s, 1.4) / 2, y + 5, 1.4);
+    vfBox(P, x, y, 60, 20); vfText(P, s, x + 30 - vfTW(s, k) / 2, y + 9.9 - 3.5 * k, k);
   }
 
   // bar graphs with readouts
@@ -1003,7 +1034,8 @@ function vfDraw(c, dt, ts, L, sw) {
     else vfNum(C1, has(v) ? b.fmt(v) : null, 3, x + 8, VB.vy, 9, 20, 2.6, 3);
     const f = needle('vf' + b.k, sw ? 1 : has(v) ? (v - b.lo) / (b.hi - b.lo) : 0, dt, 16, 0.95);
     const cnt = clamp(Math.round(f * VB.n), 0, VB.n);
-    for (let j = 0; j < cnt; j++) vfSlab(b.warn && b.lo + (j + 0.5) * (b.hi - b.lo) / VB.n >= b.warn ? A1 : C1, b, i, j);
+    const amb = b.k === 'fuel' && L && D.flow;
+    for (let j = 0; j < cnt; j++) vfSlab(amb || (b.warn && b.lo + (j + 0.5) * (b.hi - b.lo) / VB.n >= b.warn) ? A1 : C1, b, i, j);
   });
 
   vfGlow(c, C1, VC);
@@ -1125,8 +1157,47 @@ $('#tcBtn').addEventListener('click', async () => {
   } catch (e) { toast('Not sent: no connection'); }
 });
 
+// Fuel (v32 firmware): one line under the gauges with gallons, tank mpg and range; details + "I filled up" in
+// Setup > Car setup > Fuel. Tank figures come from the box's info message (D.tank = mi, gal used, mpg, last, range).
+function fuelShow() {
+  const live = BT.state === 'on' && D.fuel != null;
+  $('#fuelBar').hidden = !live;
+  if (!live) return;
+  const t = D.tank || [], p = [];
+  if (D.flow) p.push('LOW FUEL');
+  p.push(`Fuel ${D.fgal != null ? D.fgal.toFixed(1) + ' gal' : D.fuel + '%'}`);
+  const mpg = t[2] > 0 ? t[2] : t[3] > 0 ? t[3] : 0;
+  if (mpg) p.push(`${mpg.toFixed(1)} mpg${t[2] > 0 ? '' : ' last tank'}`);
+  if (mpg && t[4] >= 0) p.push(`~${Math.round(t[4])} mi left`);
+  const s = p.join(' · ');
+  if ($('#fuelTxt').textContent !== s) $('#fuelTxt').textContent = s;
+}
+function fillTank() {
+  const t = D.tank;
+  $('#tankTxt').textContent = !t ? 'Needs box firmware v32.' :
+    `Since the last fill-up: ${t[0].toFixed(1)} mi, ${t[1].toFixed(2)} gal used. ` +
+    (t[2] > 0 ? `This tank ${t[2].toFixed(1)} mpg. ` : 'This tank: mpg after about 20 mi and 1 gal. ') +
+    (t[3] > 0 ? `Last tank ${t[3].toFixed(1)} mpg. ` : '') +
+    (t[4] >= 0 ? `Range about ${Math.round(t[4])} mi.` : '');
+}
+let fillArm = 0;
+$('#fillBtn').addEventListener('click', async () => {
+  const b = $('#fillBtn');
+  if (Date.now() - fillArm > 3000) {             // first tap arms it, so a stray tap can't wipe this tank
+    fillArm = Date.now(); b.textContent = 'Tap again to confirm';
+    setTimeout(() => { if (Date.now() - fillArm >= 3000) b.textContent = 'I filled up'; }, 3100);
+    return;
+  }
+  fillArm = 0; b.textContent = 'I filled up';
+  try {
+    const r = await fetch('/tank?fill=1');
+    toast(r.ok ? 'New tank started' : await r.text());
+  } catch (e) { toast('Not sent: no connection'); }
+});
+
 function onData(j) {
   tcShow(j);
+  fuelShow();
   if (j.lat != null) {
     trail.push([j.lat, j.lon]);
     if (trail.length > 40) trail.shift();
@@ -1169,12 +1240,12 @@ function statusLine() {
 // characteristic. Every notification is [kind][flags][payload], flags 0x40 first piece,
 // 0x80 last piece, low 6 bits a running piece number. Kinds: 1 live data, 2 strip pixels,
 // 3 reply "<id> <code> <body>", 4 box info JSON.
-const PAGE_VER = '2026-12-04 v23';
+const PAGE_VER = '2026-12-10 v24';
 const BLE_NAME = 'ESP-OBD';
 const BLE_SVC = '251bd19c-5681-4e39-a7d2-a72479e263ed';
 const BLE_TX  = '9e4e5595-8349-4640-8bad-6d1fff01095c';   // box -> phone
 const BLE_RX  = '27ea4118-58eb-4fab-bd3b-70998e5e898f';   // phone -> box
-const BLE_API = new Set(['/cfg', '/save', '/zero', '/t0', '/log', '/mark', '/dtc', '/mods', '/canids', '/cap', '/selftest', '/time', '/shift', '/drives', '/files', '/tc', '/logs', '/del', '/get']);
+const BLE_API = new Set(['/cfg', '/save', '/zero', '/t0', '/log', '/mark', '/dtc', '/mods', '/canids', '/cap', '/selftest', '/time', '/shift', '/drives', '/files', '/tc', '/logs', '/del', '/get', '/tank']);
 
 // state: idle | connecting | pairing | on
 const BT = { dev: null, tx: null, rx: null, state: 'idle', id: 0, wait: new Map(), bufs: {},
@@ -1226,6 +1297,7 @@ function btFailAll() {
   BT.wq = Promise.resolve();
   lastMsg = 0;                       // gauges show 'no connection' straight away
   $('#tcBar').hidden = true; tcSeenN = null;
+  $('#fuelBar').hidden = true;
 }
 
 /* ---- incoming: reassemble pieces per kind ---- */
@@ -1287,6 +1359,12 @@ function decodeLive(m) {
     j.tcReq = (t >> 2) & 3;                     // 1 sending, 2 confirmed, 3 not accepted
     j.tcN = t >> 4;                             // finished requests (each result shown once)
   } else j.tc = j.tcReq = j.tcN = null;
+  if (m.length >= 67) {                         // v32 firmware: fuel gallons x100, then % (+0x80 = low), 0xFF = none
+    const g = dv.getInt16(64, true), f = dv.getUint8(66);
+    j.fgal = g === -32768 ? null : g / 100;
+    j.fuel = f === 0xFF ? null : f & 0x7F;
+    j.flow = f === 0xFF ? 0 : f >> 7;
+  } else { j.fgal = j.fuel = null; j.flow = 0; }
   return j;
 }
 
@@ -1321,6 +1399,7 @@ function btDeliver(kind, m) {
       boxLog = j.log || '';
       if (D.log) D.log = boxLog || D.log;
       if ($('#tab-setup').classList.contains('on')) fillSys();
+      if (secOn('carsetup')) fillTank();
       if (secOn('files')) wifiInfo();
     } catch (e) {}
   }
@@ -1452,6 +1531,7 @@ function setupSecs(justOpened) {
   if (car && !idTimer) { idPoll(); idTimer = setInterval(idPoll, 1000); }
   if (!car && idTimer) { clearInterval(idTimer); idTimer = null; }
   if (secOn('bench')) fillSys();
+  if (secOn('carsetup')) fillTank();
   if (secOn('files')) { wifiInfo(); if (!justOpened || justOpened === 'files') filesLoad(); }
   if (secOn('codes') && (!justOpened || justOpened === 'codes')) { dtcGo(''); modsGo(''); }
 }

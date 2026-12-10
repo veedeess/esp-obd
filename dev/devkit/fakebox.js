@@ -207,6 +207,15 @@ const fakeApi = async (url, opt = {}) => {
     return reply(CFG);
   }
   if (path === '/cfg') return reply(CFG);
+  if (path === '/tank') {                            // v32: "I filled up" starts a new tank at the current level
+    const FB = window.FAKEBOX;
+    if (q.has('fill')) {
+      if (!FB.fuel) return reply('No fuel reading (key on?)', false);
+      FB.tank = [0, 0, 0, FB.tank[2] || FB.tank[3], FB.fuel.pct * 0.124 * (FB.tank[2] || FB.tank[3])];
+    }
+    const [mi, used, mpg, last, range] = FB.tank;
+    return reply({ raw: 120, start: 120, low: 120, mi, used, mpg, last, range });
+  }
   if (path === '/tc') {                              // v27: a request flips TC ~150 ms later, like the ABS module
     if (q.has('set')) {
       if (!CFG.canTx) return reply('Needs Transmit on (Setup, Car connection)', false);
@@ -286,7 +295,8 @@ const fakeApi = async (url, opt = {}) => {
 (() => {
   const SVC = '251bd19c-5681-4e39-a7d2-a72479e263ed', TXU = '9e4e5595-8349-4640-8bad-6d1fff01095c', RXU = '27ea4118-58eb-4fab-bd3b-70998e5e898f';
   const FB = window.FAKEBOX = { mtu: +(new URLSearchParams(location.search).get('mtu') || 517), paired: false, conn: false, subbed: false,
-    q: [], reqs: [], log: [], remembered: !!new URLSearchParams(location.search).get('remember') };
+    q: [], reqs: [], log: [], remembered: !!new URLSearchParams(location.search).get('remember'),
+    fuel: { pct: 59 }, tank: [154.2, 4.94, 31.2, 30.5, 228] };   // v32: tank = mi, gal used, mpg, last tank mpg, range
   const wait = ms => new Promise(r => setTimeout(r, ms));
   class Chr extends EventTarget {
     constructor(uuid) { super(); this.uuid = uuid; this.value = null; }
@@ -344,7 +354,7 @@ const fakeApi = async (url, opt = {}) => {
     }
   }
   function live(L) {
-    const b = new DataView(new ArrayBuffer(64)); let o = 0;
+    const b = new DataView(new ArrayBuffer(67)); let o = 0;
     const i16 = (v, sc) => { b.setInt16(o, v == null ? -32768 : Math.max(-32767, Math.min(32767, Math.round(v * sc))), true); o += 2; };
     [['rpm', 1], ['mph', 10], ['ect', 1], ['iat', 1], ['adv', 10], ['tps', 1], ['load', 1], ['volt', 100], ['stft', 10], ['ltft', 10],
      ['lon', 1000], ['lat', 1000], ['t30', 100], ['t60', 100], ['b60', 100], ['t8', 100], ['trap8', 1], ['r35', 100], ['r57', 100],
@@ -358,6 +368,9 @@ const fakeApi = async (url, opt = {}) => {
     i16(L.rpm > 300 ? 28 + (L.tps || 0) * 0.68 : 98.6, 10);
     i16(brk ? Math.min(90, -L.lon * 160) : 0, 100);
     b.setUint8(o++, (TC.on ? 2 : 1) | (TC.req << 2) | ((TC.n & 15) << 4));   // v27: traction control
+    const F = FB.fuel;                               // v32: fuel gallons x100, then % (+0x80 low), 0xFF = no reading
+    i16(F ? F.pct * 12.4 / 100 : null, 100);
+    b.setUint8(o++, F ? (Math.round(F.pct) | (F.pct <= 15 ? 0x80 : 0)) : 0xFF);
     return new Uint8Array(b.buffer);
   }
   // fake shift log: when the simulated gear goes up, make a shift shaped like the captured 1-2
@@ -453,7 +466,7 @@ const fakeApi = async (url, opt = {}) => {
       }
       if (now - tI >= 1000) {
         tI = now; const L = FB.L || sim();
-        queue(4, new TextEncoder().encode(JSON.stringify({ log: L.log, mode: 'Bluetooth', ssid: 'ESP-OBD', ip: '192.168.4.1', host: 'esp-obd.local', cli: 0, fw: '2026-11-30 v9', mtu: FB.mtu, files: 1, bt: [3, 0, 4900, 180] })), true);
+        queue(4, new TextEncoder().encode(JSON.stringify({ log: L.log, mode: 'Bluetooth', ssid: 'ESP-OBD', ip: '192.168.4.1', host: 'esp-obd.local', cli: 0, fw: '2026-11-30 v9', mtu: FB.mtu, files: 1, bt: [3, 0, 4900, 180], tank: FB.tank })), true);
       }
     }
     sendSome();

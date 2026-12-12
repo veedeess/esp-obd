@@ -10,6 +10,14 @@ Backup of everything needed to keep developing ESP-OBD (Fiesta OBD box + this ph
   builder, `.rec` recording parser, and `sync_dev.sh` (refreshes this folder).
 - `docs/` — Fiesta HS-CAN signal map, future C5 carrier board and production PCB notes.
 
+## Building the firmware locally
+- Arduino IDE: open `firmware/ESP-OBD/ESP-OBD.ino` (`webpage.h` must sit next to it). Set `AP_PASS` (8+ characters)
+  and `BLE_PIN` (6 digits) near the top first: the repo copy has placeholders.
+- Board package "esp32 by Espressif" 3.3.12, board XIAO_ESP32C3, Partition Scheme "Minimal SPIFFS".
+- Libraries (Library Manager): NimBLE-Arduino by h2zero 2.6.0, Adafruit NeoPixel by Adafruit 1.15.5.
+- Sketch > Export Compiled Binary gives the `.bin` for the box's Firmware update page.
+- Command line / cloud workspace: `devkit/setup_build.sh`, then `devkit/build.sh <sketch dir> <out dir>`.
+
 ## How to publish a new firmware version
 Releases are automatic (`.github/workflows/release.yml`). Each release gets the OTA `.bin` (built by GitHub Actions
 with placeholder secrets) and `README.txt` from `firmware/RELEASE_README.txt`.

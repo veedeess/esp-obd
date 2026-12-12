@@ -1,30 +1,82 @@
-ESP-OBD firmware release
-========================
+ESP-OBD
+=======
 
-ESP-OBD is an OBD/CAN box for a US Ford Fiesta 1.6: XIAO ESP32-C3, SN65HVD230 on HS-CAN, LSM6DS3, SD card
-and an 80-LED WS2812B windshield strip. The phone gauge page is https://veedeess.github.io/esp-obd/
+A small box that plugs into a Ford Fiesta's OBD port and turns your phone into a gauge cluster. It also drives
+an LED strip along the bottom of the windshield as a rev light with gear dots and a shift flash.
 
-The .bin in this release is the compiled firmware for updating over WiFi (OTA). It was built automatically
-from dev/firmware/ESP-OBD/ in this repo.
+The .bin in this release is the box's firmware, for updating over WiFi.
+Gauge page: https://veedeess.github.io/esp-obd/
+Latest release: https://github.com/veedeess/esp-obd/releases/latest
 
-IMPORTANT: placeholder secrets
-------------------------------
-The repo is public, so this build has placeholder values:
-  hotspot password   your-password
-  Bluetooth PIN      000000
-Flashing it changes the box's hotspot password and Bluetooth PIN to these. To use your own, open
-dev/firmware/ESP-OBD/ESP-OBD.ino in the Arduino IDE, set AP_PASS and BLE_PIN near the top, and build it
-yourself (Sketch > Export Compiled Binary). After a PIN change, forget the box in the phone's Bluetooth
-settings and pair again.
 
-How to flash it
+IMPORTANT: placeholder password and PIN
+---------------------------------------
+Release builds have a placeholder hotspot password (your-password) and Bluetooth PIN (000000). Flashing this
+.bin changes your box to those. To keep your own, build the firmware yourself with AP_PASS and BLE_PIN set
+(see "Building from source" at the end). After a PIN change, forget ESP-OBD in the phone's Bluetooth settings
+and pair again.
+
+
+Getting started
 ---------------
+1. Plug the box into the OBD port under the dash. It powers itself from the car and wakes up when the car does.
+2. On your phone, open the gauge page in a browser with Web Bluetooth (Chrome on Android) and add it to the
+   home screen.
+3. Turn the key, open the page, tap Connect and pick ESP-OBD.
+4. The first time, the phone asks for the box's Bluetooth PIN (000000 in release builds).
+
+
+Updating the firmware
+---------------------
 1. On the gauge page: Setup > Files & firmware > Switch box to WiFi.
 2. Join the box's WiFi (ESP-OBD), then tap "Go to 192.168.4.1".
-3. Firmware update: choose the .bin, upload, wait for the restart (the box goes back to Bluetooth mode).
+3. Firmware update: choose the .bin, upload, and wait for the restart. The box goes back to Bluetooth by itself.
 
-Building it yourself
+
+Using it
+--------
+Gauges    Live gauges in three looks (8-bit, Analog, Retro VFD). Swipe sideways to switch. The traction
+          control on/off button and the fuel line live here too.
+G-meter   Cornering and braking forces with peaks, 0-60 and roll-on times, 60-0 stops, and your last shift.
+Drives    Your last drives. Releasing the hand brake starts a drive, pulling it ends one.
+Setup     Recording, Files & firmware, Car connection, Gauge look & shift light, Car setup (gears, motion
+          sensor, traction control, fuel), Check engine & modules, Bench & system. Tap ? next to a setting
+          for an explanation.
+
+The Strip button at the top turns the windshield LEDs on or off.
+
+
+What's on the screen
 --------------------
-Board package: esp32 by Espressif 3.3.12, board XIAO_ESP32C3, Partition Scheme "Minimal SPIFFS".
-Libraries (Library Manager): NimBLE-Arduino by h2zero 2.6.0, Adafruit NeoPixel by Adafruit 1.15.5.
-More in dev/HANDOFF.md.
+- Gauges: rpm, speed, gear, coolant, intake air, battery volts, ignition advance, throttle, manifold vacuum,
+  brake pressure, and fuel (% and gallons).
+- Warnings are always words, never just a color: CHECK, BRAKE, SHIFT, TC OFF, LOW FUEL.
+- Fuel line: gallons left, mpg for this tank (after about 20 miles) and miles of range. If you top off less
+  than about a gallon, tap "I filled up" in Setup > Car setup > Fuel (twice).
+- Windshield strip: the rev needle moves across the strip with rpm, colored dots show where each gear will
+  land, and the whole strip flashes red at your shift rpm. It dims automatically at night.
+
+
+Troubleshooting
+---------------
+The page didn't change after an update.
+  Close it and open it again. It updates itself on the second open.
+
+Connect fails or keeps asking for the PIN.
+  Forget ESP-OBD in the phone's Bluetooth settings and pair again. After a firmware update with a different
+  PIN, you always have to do this.
+
+Some gauges say NO TX.
+  Advance, volts and fuel trims have to be asked for. Turn on Transmit in Setup > Car connection. The box stays
+  quiet while another OBD tool is talking to the car.
+
+Traction control button says "not accepted".
+  It needs Transmit on. Right after starting the car, give it several seconds before trying.
+
+The strip is dark.
+  Check the Strip button. The box sleeps about two minutes after the engine stops and wakes up with the car.
+
+
+Building from source
+--------------------
+See dev/README.md in the repo: https://github.com/veedeess/esp-obd/tree/main/dev

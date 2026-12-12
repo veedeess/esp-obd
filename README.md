@@ -1,9 +1,68 @@
+<p align="center"><img src="icon-512.png" width="160" alt="ESP-OBD logo"></p>
+
 # ESP-OBD
 
-Phone gauge page and firmware for ESP-OBD, an OBD/CAN box for a US Ford Fiesta 1.6 (XIAO ESP32-C3, HS-CAN,
-motion sensor, SD recording, 80-LED windshield rev strip).
+A small box that plugs into a Ford Fiesta's OBD port and turns your phone into a gauge cluster. It also drives an
+LED strip along the bottom of the windshield as a rev light with gear dots and a shift flash.
 
-- **Gauge page:** https://veedeess.github.io/esp-obd/ (connects to the box over Bluetooth; add it to the home screen)
-- **Download firmware:** https://github.com/veedeess/esp-obd/releases/latest (OTA `.bin`; public builds use
-  placeholder hotspot password and Bluetooth PIN, see the release's README.txt)
-- **Developers:** [dev/](dev/) — firmware source, dev kit, docs. Start with [dev/HANDOFF.md](dev/HANDOFF.md).
+**Download:** [latest firmware](https://github.com/veedeess/esp-obd/releases/latest) · **Gauge page:**
+[veedeess.github.io/esp-obd](https://veedeess.github.io/esp-obd/)
+
+## Getting started
+
+1. Plug the box into the OBD port under the dash. It powers itself from the car and wakes up when the car does.
+2. On your phone, open the gauge page in a browser with Web Bluetooth (Chrome on Android) and add it to the
+   home screen.
+3. Turn the key, open the page, tap **Connect** and pick **ESP-OBD**.
+4. The first time, the phone asks for the box's Bluetooth PIN. Builds from this repo use `000000` until you set
+   your own.
+
+## Using it
+
+| Tab | What it's for |
+|---|---|
+| **Gauges** | Live gauges in three looks (8-bit, Analog, Retro VFD). Swipe sideways to switch. Traction control on/off button and the fuel line live here too. |
+| **G-meter** | Cornering and braking forces with peaks, 0-60 and roll-on times, 60-0 stops, and your last shift. |
+| **Drives** | Your last drives. Releasing the hand brake starts a drive, pulling it ends one. |
+| **Setup** | Recording, Files & firmware, Car connection, Gauge look & shift light, Car setup (gears, motion sensor, traction control, fuel), Check engine & modules, Bench & system. Tap **?** next to a setting for an explanation. |
+
+The **Strip** button at the top turns the windshield LEDs on or off.
+
+## What's on the screen
+
+- **Gauges:** rpm, speed, gear, coolant, intake air, battery volts, ignition advance, throttle, manifold
+  vacuum, brake pressure, and fuel (% and gallons).
+- **Warnings** are always words, never just a color: CHECK, BRAKE, SHIFT, TC OFF, LOW FUEL.
+- **Fuel line:** gallons left, mpg for this tank (after about 20 miles) and miles of range. If you top off less
+  than about a gallon, tap **I filled up** in Setup > Car setup > Fuel (twice).
+- **Windshield strip:** the rev needle moves across the strip with rpm, colored dots show where each gear will
+  land, and the whole strip flashes red at your shift rpm. It dims automatically at night.
+
+## Updating the firmware
+
+1. Download the `.bin` from the [latest release](https://github.com/veedeess/esp-obd/releases/latest).
+2. On the gauge page: Setup > Files & firmware > **Switch box to WiFi**.
+3. Join the box's WiFi (**ESP-OBD**), then tap **Go to 192.168.4.1** and use Firmware update.
+
+Release builds have a placeholder hotspot password (`your-password`) and Bluetooth PIN (`000000`). To keep your
+own, build the firmware yourself with them set (see below).
+
+## Troubleshooting
+
+**The page didn't change after an update.** Close it and open it again. It updates itself on the second open.
+
+**Connect fails or keeps asking for the PIN.** Forget ESP-OBD in the phone's Bluetooth settings and pair again.
+After a firmware update with a different PIN, you always have to do this.
+
+**Some gauges say NO TX.** Advance, volts and fuel trims have to be asked for. Turn on Transmit in Setup > Car
+connection. The box stays quiet while another OBD tool is talking to the car.
+
+**Traction control button says "not accepted".** It needs Transmit on. Right after starting the car, give it
+several seconds before trying.
+
+**The strip is dark.** Check the **Strip** button. The box sleeps about two minutes after the engine stops and
+wakes up with the car.
+
+---
+
+Building from source: see [dev/README.md](dev/README.md)

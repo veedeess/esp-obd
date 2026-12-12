@@ -1,0 +1,126 @@
+# Builds the ESP-OBD firmware (.bin for OTA) and publishes it as a GitHub Release.
+#   - push a tag like v35                        -> release v35
+#   - a change to dev/firmware/version.txt on main -> release "v" + the number in that file
+#     (sync_dev.sh writes it from FW_VERSION, so every new firmware version releases itself)
+#   - Actions > Release firmware > Run workflow with a version -> release that version;
+#     version left blank -> test build only, the .bin is uploaded as a run artifact
+# The repo copy of the firmware has the hotspot password and Bluetooth PIN as placeholders, so the
+# released .bin does too (see dev/firmware/RELEASE_README.txt).
+name: Release firmware
+
+on:
+  push:
+    branches: [main]
+    paths: ['dev/firmware/version.txt']   # other commits on main don't release
+    tags: ['v*']                          # (path filters don't apply to tag pushes)
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Version number to release (e.g. 35). Leave blank for a test build without a release.'
+        required: false
+        default: ''
+
+permissions:
+  contents: write
+
+env:
+  CORE: esp32:esp32@3.3.12
+  CORE_URL: https://espressif.github.io/arduino-esp32/package_esp32_index.json
+  FQBN: esp32:esp32:XIAO_ESP32C3:PartitionScheme=min_spiffs
+  SKETCH: dev/firmware/ESP-OBD
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Work out version
+        id: ver
+        shell: bash
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
+        run: |
+          set -euo pipefail
+          if [ "$GITHUB_REF_TYPE" = tag ]; then
+            TAG="$GITHUB_REF_NAME"
+          elif [ "$GITHUB_EVENT_NAME" = workflow_dispatch ]; then
+            V="${INPUT_VERSION#v}"
+            TAG="${V:+v$V}"
+          else
+            V=$(tr -dc '0-9' < dev/firmware/version.txt)
+            [ -n "$V" ] || { echo "::error::dev/firmware/version.txt has no number"; exit 1; }
+            TAG="v$V"
+          fi
+          if [ -n "$TAG" ] && ! [[ "$TAG" =~ ^v[0-9]+(\.[0-9]+)*$ ]]; then
+            echo "::error::'$TAG' is not a version like v35"; exit 1
+          fi
+          FW=$(sed -nE 's/^#define FW_VERSION "([^"]*)".*/\1/p' "$SKETCH/ESP-OBD.ino")
+          if [ -n "$TAG" ] && [ "${FW##* }" != "$TAG" ]; then
+            echo "::warning::Releasing $TAG but the firmware says FW_VERSION \"$FW\""
+          fi
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "fw=$FW" >> "$GITHUB_OUTPUT"
+          echo "file=ESP-OBD_${TAG:-test-${GITHUB_SHA::7}}.bin" >> "$GITHUB_OUTPUT"
+          echo "Tag: ${TAG:-(none, test build)}  FW_VERSION: $FW"
+
+      - uses: arduino/setup-arduino-cli@v2
+
+      - name: Cache ESP32 core and libraries
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.arduino15
+            ~/Arduino/libraries
+          key: arduino-${{ env.CORE }}-nimble2.6.0-neopixel1.15.5
+
+      - name: Install ESP32 core and libraries
+        run: |
+          arduino-cli core update-index --additional-urls "$CORE_URL"
+          arduino-cli core install "$CORE" --additional-urls "$CORE_URL"
+          arduino-cli lib install "NimBLE-Arduino@2.6.0" "Adafruit NeoPixel@1.15.5"
+
+      - name: Build
+        run: |
+          arduino-cli compile --fqbn "$FQBN" --additional-urls "$CORE_URL" --warnings default \
+            --output-dir build "$SKETCH"
+          mkdir dist
+          cp build/ESP-OBD.ino.bin "dist/${{ steps.ver.outputs.file }}"
+          cp dev/firmware/RELEASE_README.txt dist/README.txt
+          ls -la dist
+
+      - name: Release notes
+        if: steps.ver.outputs.tag != ''
+        run: |
+          {
+            echo "ESP-OBD firmware \`${{ steps.ver.outputs.fw }}\`, built from ${GITHUB_SHA::7}."
+            echo
+            echo "Flash over WiFi: Setup > Files & firmware > Switch box to WiFi > Go to 192.168.4.1 > Firmware update."
+            echo "**This public build has placeholder secrets:** hotspot password \`your-password\`, Bluetooth PIN \`000000\`."
+            echo "See README.txt."
+            echo
+            echo "### Last change"
+            git log -1 --format=%B
+          } > dist/notes.md
+          cat dist/notes.md
+
+      - name: Publish release
+        if: steps.ver.outputs.tag != ''
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.ver.outputs.tag }}
+          name: ESP-OBD firmware ${{ steps.ver.outputs.tag }}
+          target_commitish: ${{ github.sha }}
+          body_path: dist/notes.md
+          files: |
+            dist/${{ steps.ver.outputs.file }}
+            dist/README.txt
+
+      - name: Upload test build
+        if: steps.ver.outputs.tag == ''
+        uses: actions/upload-artifact@v4
+        with:
+          name: ESP-OBD-test-build
+          path: |
+            dist/${{ steps.ver.outputs.file }}
+            dist/README.txt

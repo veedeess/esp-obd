@@ -9,3 +9,16 @@ Backup of everything needed to keep developing ESP-OBD (Fiesta OBD box + this ph
 - `devkit/` — build setup (`setup_build.sh`, `build.sh`), fake box + page tests (`run_tests.sh`), preview
   builder, `.rec` recording parser, and `sync_dev.sh` (refreshes this folder).
 - `docs/` — Fiesta HS-CAN signal map, future C5 carrier board and production PCB notes.
+
+## How to publish a new firmware version
+Releases are automatic (`.github/workflows/release.yml`). Each release gets the OTA `.bin` (built by GitHub Actions
+with placeholder secrets) and `README.txt` from `firmware/RELEASE_README.txt`.
+
+1. Bump `FW_VERSION` in the firmware to the next `vN` and run `devkit/sync_dev.sh`. It writes the number to
+   `firmware/version.txt`.
+2. Commit and push to main. A changed `firmware/version.txt` builds and publishes release `vN`. Commits that
+   don't touch it never release.
+
+Other ways: push a tag like `v35`, or Actions > Release firmware > Run workflow with a version (leave it blank
+for a test build that only uploads the `.bin` as a run artifact). If a commit changes `version.txt` without
+meaning to release, put `[skip ci]` in the commit message. Never commit `.bin` files (they're in `.gitignore`).

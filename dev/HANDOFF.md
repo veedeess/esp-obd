@@ -57,8 +57,14 @@ and `esp-obd-production-pcb.md` (future C5 hardware; the user will not change th
    `&& git -c push.negotiate=true push`.
 6. Preview (only when the user asks): `devkit/build_preview.py <repo> devkit/fakebox.js esp-obd-preview.html`, publish
    with Artifact to the URL above.
-7. Send the `.ino` + `.bin`; write project docs `ESP-OBD_vN.ino` + this handoff (webpage.h only if changed).
-8. The user flashes over OTA: Setup → Files & firmware → "Switch box to WiFi" → join ESP-OBD → "Go to 192.168.4.1"
+7. GitHub Release: pushing the sync (step 5) with a new `dev/firmware/version.txt` (sync_dev.sh writes it from
+   `FW_VERSION`) makes `.github/workflows/release.yml` build the repo copy (placeholder password/PIN) and publish
+   release `vN` with the `.bin` + README.txt. Nothing to do by hand; see "How to publish" in `dev/README.md`. From
+   this workspace: releases/tags can't be created directly (403); pushing to main and
+   `POST /repos/veedeess/esp-obd/actions/workflows/release.yml/dispatches` work. The `.bin` sent in chat (real
+   secrets) is still the one the user flashes.
+8. Send the `.ino` + `.bin`; write project docs `ESP-OBD_vN.ino` + this handoff (webpage.h only if changed).
+9. The user flashes over OTA: Setup → Files & firmware → "Switch box to WiFi" → join ESP-OBD → "Go to 192.168.4.1"
    → Firmware update.
    Tell them to open the gauge page twice after a page update (service worker).
 

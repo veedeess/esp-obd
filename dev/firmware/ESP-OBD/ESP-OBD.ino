@@ -45,7 +45,7 @@
 #include "webpage.h"
 
 // ===================== names / network =====================
-#define FW_VERSION "2026-12-10 v33"
+#define FW_VERSION "2026-12-11 v34"
 #define HOSTNAME  "esp-obd"        // http://esp-obd.local, OTA port name
 #define AP_SSID   "ESP-OBD"
 #define AP_PASS   "your-password"  // WPA2, 8+ characters: set your own (public copy)
@@ -2079,9 +2079,9 @@ void px(int i, float r, float g, float b) {             // additive, so dots and
   if (i < 0 || i >= NUM_LEDS) return;
   if (cfg.flip) i = NUM_LEDS - 1 - i;
   uint32_t c = strip.getPixelColor(i);
-  strip.setPixelColor(i, min(255, (int)((c >> 16) & 255) + (int)r),
-                         min(255, (int)((c >> 8) & 255) + (int)g),
-                         min(255, (int)(c & 255) + (int)b));
+  strip.setPixelColor(i, min(255, (int)((c >> 16) & 255) + (int)lroundf(r)),     // v34: rounded, not cut off
+                         min(255, (int)((c >> 8) & 255) + (int)lroundf(g)),
+                         min(255, (int)(c & 255) + (int)lroundf(b)));
 }
 
 // Sets LED i to its old color blended toward (r,g,b) by a (onTop), or adds (r,g,b)*a to it.
@@ -2091,27 +2091,40 @@ void pxPut(int i, float r, float g, float b, float a, bool onTop) {
   int j = cfg.flip ? NUM_LEDS - 1 - i : i;
   uint32_t c = strip.getPixelColor(j);
   float o[3] = {float((c >> 16) & 255), float((c >> 8) & 255), float(c & 255)};
-  strip.setPixelColor(j, min(255, (int)(o[0] + (r - o[0]) * a)), min(255, (int)(o[1] + (g - o[1]) * a)),
-                         min(255, (int)(o[2] + (b - o[2]) * a)));
+  strip.setPixelColor(j, min(255, (int)lroundf(o[0] + (r - o[0]) * a)), min(255, (int)lroundf(o[1] + (g - o[1]) * a)),
+                         min(255, (int)lroundf(o[2] + (b - o[2]) * a)));
 }
 
 // A band w LEDs wide, centered on strip position p.
 // Snap: whole LEDs. It only steps once p is 0.75 LED past where it sits (hold), so jitter
 //       on a boundary can't make it flicker between two LEDs.
 // Glide: the end LEDs light in proportion to how much of the band covers them, so it slides.
-const int16_t NO_HOLD = -32768;
-void band(float p, int w, float r, float g, float b, bool onTop, int16_t& hold) {
+//       v34 (flicker at night, Dec 11 recording at a steady 3,270 rpm, night brightness 5):
+//       - The band follows p with a dead zone of GLIDE_HOLD LED (~18 rpm): it only moves once p pushes it, then
+//         trails by that much. Tach noise at a steady rpm (+/-10 rpm) can't wiggle it any more.
+//       - It moves in steps the LEDs can show: at brightness 5 an LED has only 5 levels, so the split between
+//         two LEDs goes in 1/5-LED steps, and each LED gets a whole level. The levels add up to the band's full
+//         brightness (they used to be cut off, so a split needle lost a level and dimmed: 5 -> 4).
+//       Recording replayed: the split changed ~11 times a second at brightness 5, now not once in 24 s; in day
+//       brightness it still slides smoothly, 18 rpm behind.
+const float NO_HOLD = -1e9f;
+const float GLIDE_HOLD = 0.25f;
+void band(float p, int w, float r, float g, float b, bool onTop, float& hold) {
   float L = p - (w - 1) / 2.0f;                          // left edge, in LED positions
   if (cfg.motion == 0) {
     if (hold == NO_HOLD || fabsf(L - hold) > 0.75f) hold = lroundf(L);
-    for (int k = 0; k < w; k++) pxPut(hold + k, r, g, b, 1, onTop);
+    for (int k = 0; k < w; k++) pxPut((int)hold + k, r, g, b, 1, onTop);
     return;
   }
-  hold = NO_HOLD;
-  float R = L + w;
-  for (int j = (int)floorf(L); j < R; j++) {
-    float a = min(R, j + 1.0f) - max(L, (float)j);
-    if (a > 0.004f) pxPut(j, r, g, b, a, onTop);
+  float n = roundf(max(r, max(g, b)));                   // levels of the brightest color channel
+  if (n < 1) { hold = NO_HOLD; return; }                  // too dim to show anything
+  if (hold == NO_HOLD) hold = L;
+  else if (L > hold + GLIDE_HOLD) hold = L - GLIDE_HOLD;
+  else if (L < hold - GLIDE_HOLD) hold = L + GLIDE_HOLD;
+  float Lq = roundf(hold * n) / n, R = Lq + w;             // left edge in 1/n-LED steps
+  for (int j = (int)floorf(Lq); j < R; j++) {
+    float a = (roundf(min(R, j + 1.0f) * n) - roundf(max(Lq, (float)j) * n)) / n;   // whole levels per LED
+    if (a > 0) pxPut(j, r, g, b, a, onTop);
   }
 }
 
@@ -2132,7 +2145,7 @@ void stripTick(uint32_t now) {
 
   // eased values so nothing on the strip jumps
   static float spdS = 0, briS = -1, rpmS = 0, vis[5] = {0, 0, 0, 0, 0};
-  static int16_t holdT = NO_HOLD, holdG[5] = {NO_HOLD, NO_HOLD, NO_HOLD, NO_HOLD, NO_HOLD};
+  static float holdT = NO_HOLD, holdG[5] = {NO_HOLD, NO_HOLD, NO_HOLD, NO_HOLD, NO_HOLD};
   float briT = cfg.night ? cfg.briNight : cfg.bri + (cfg.briNight - cfg.bri) * nightAmt;
   briS = (briS < 0) ? briT : briS + (briT - briS) * 0.08f;            // ~0.2 s brightness fade
   bool spdOk = fresh(P_SPD, 1000);

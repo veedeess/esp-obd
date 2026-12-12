@@ -1,12 +1,12 @@
 # ESP-OBD — developer handoff (read this first in a new chat)
 
 Everything a new chat needs to keep building ESP-OBD exactly like the previous one. Kept current
-with every revision. Last updated: 2026-12-10, firmware v33, page v25.
+with every revision. Last updated: 2026-12-11, firmware v34, page v25.
 
 ## Current versions
 | Piece | Version | Where |
 |---|---|---|
-| Firmware | v33, `FW_VERSION "2026-12-10 v33"`, `CFG_VER 10` | project doc `ESP-OBD_v33.ino` |
+| Firmware | v34, `FW_VERSION "2026-12-11 v34"`, `CFG_VER 10` | project doc `ESP-OBD_v34.ino` |
 | WiFi files page | webpage.h v12 | project doc `webpage.h` |
 | Phone gauge page | v25, `PAGE_VER '2026-12-10 v25'`, sw.js `CACHE 'esp-obd-v11'` | GitHub `veedeess/esp-obd` (GitHub Pages) |
 | Dev kit | this doc + the repo's `dev/devkit/` | repo only since Dec 4 (project `devkit/*` copies are no longer updated) |
@@ -73,6 +73,8 @@ and `esp-obd-production-pcb.md` (future C5 hardware; the user will not change th
   `dev/devkit/` (put the real password/PIN back in the `.ino` before building a .bin for the user; ask the user
   if the project copy isn't available).
 - Recording analysis: `devkit/recparse.py` (`parse(file) -> header, columns, csv_rows, frames[(t_s, id, bytes)]`).
+  `devkit/stripflicker.py <rec> [brightness...]` replays a recording's rpm through the glide needle (v33 vs v34 logic)
+  and counts LED changes/reversals per second.
 
 ## Hardware (this box, will not change)
 XIAO ESP32-C3; SN65HVD230 on HS-CAN 500k (DLC 6/14), CAN RX GPIO4 (deep-sleep wake), TX GPIO5; LSM6DS3 0x6B on
@@ -80,7 +82,7 @@ I2C GPIO6/7 (mounted on a sloped panel, auto-leveled); SD SPI CS3 MOSI20 SCK8 MI
 status LED GPIO2 active-LOW. 12 V from DLC pin 16 via buck feeds board + strip (strip is always powered:
 parasitic draw is a known limit; the user's answer is the future C5 board). UltraGauge shares the bus on a splitter.
 
-## Firmware architecture (v32)
+## Firmware architecture (v34)
 - **Two boot modes** (BLE + WiFi don't fit in the C3's RAM together): Bluetooth mode (normal, ~80 KB free) and
   Files mode (hotspot ESP-OBD + web server + ArduinoOTA, BLE off, ~77 KB free). Switch via BLE route `/files`
   (RTC_NOINIT `bootMark`, software restart, phone clock kept). Back to BT when the phone leaves the WiFi (20 s),
@@ -91,7 +93,8 @@ parasitic draw is a known limit; the user's answer is the future C5 board). Ultr
   always yields to another tool (`otherTool()`). Bus errors while transmitting → drops to listen-only.
 - **Strip**: Adafruit NeoPixel holds pixels; `ledShow()` sends them with an own RMT channel (192-symbol buffer,
   priority 3) because Adafruit's 48-symbol RMT buffer underran under BLE interrupts (yellow/green flicker after
-  lit LEDs, fixed in v23). `cfg.stripOff` blanks it (page header Strip button). Snap/glide bands, gear dots.
+  lit LEDs, fixed in v23). `cfg.stripOff` blanks it (page header Strip button). Snap/glide bands, gear dots;
+  glide has a dead zone and brightness-aware steps (v34, see decision log).
 - **G-meter**: car sensor 0x090 primary, IMU fallback. IMU lateral sign fixed in v24 by migrating `flipZ` (the
   "Mounted upside down" checkbox now just sets the lateral sign; unchecked is correct for this box).
 - **Bluetooth files (v28)**: `/logs` (list), `/del?f=` (returns the list), `/get?f=&off=` (stream from offset) work
@@ -214,6 +217,11 @@ hand_brake v30, fuel v32). New columns go at the end.
   went out as 514-byte notifications. v30 caps pieces at 240 bytes, stops silent drops, and the page waits 15 s for
   big replies. Unconfirmed fix; the Bench counters show busy/dropped and the last big reply's time.
 - Drives defined by the hand brake (v30, user's request): release = start, pull = end.
+- Glide needle flicker at night (v34, user's Dec 11 recording: steady 3,270 rpm, glide, tach width 1, night
+  brightness 5): the needle split across 2 LEDs re-split ~11 times/s (rpm noise +/-10 rpm vs 72 rpm per LED) and
+  cut-off levels dimmed it 5 -> 4. band() glide now has a 0.25-LED dead zone (`GLIDE_HOLD`, ~18 rpm, backlash: it
+  trails by that much while moving), moves in 1/n-LED steps (n = levels of the brightest channel), and gives each
+  LED whole levels that add up. px()/pxPut() round instead of truncate. Replay: 0 changes in 24 s at 5 and 10.
 - Fuel features (v32, user picked "everything under fuel"): gauge %, gallons, LOW FUEL, CSV columns, tank mpg and
   range. Single-drive mpg isn't possible (one count is ~2 miles), so mpg is per tank. Gallons scale
   confirmed from the Dec 8 receipt in v33 (0.0585 / 0.89, was 0.0581 / 0.95).

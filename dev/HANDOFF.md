@@ -63,6 +63,8 @@ and `esp-obd-production-pcb.md` (future C5 hardware; the user will not change th
    this workspace: releases/tags can't be created directly (403); pushing to main and
    `POST /repos/veedeess/esp-obd/actions/workflows/release.yml/dispatches` work. The `.bin` sent in chat (real
    secrets) is still the one the user flashes.
+   The top-level `README.md` is the user-facing front page (no build details); `dev/firmware/RELEASE_README.txt` is
+   its plain-text copy attached to every release. When a feature users see changes, update both.
 8. Send the `.ino` + `.bin`; write project docs `ESP-OBD_vN.ino` + this handoff (webpage.h only if changed).
 9. The user flashes over OTA: Setup → Files & firmware → "Switch box to WiFi" → join ESP-OBD → "Go to 192.168.4.1"
    → Firmware update.

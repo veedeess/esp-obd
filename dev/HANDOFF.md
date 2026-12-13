@@ -41,7 +41,7 @@ and `esp-obd-production-pcb.md` (future C5 hardware; the user will not change th
 - The user is an automotive tech: hardware/diagnostic talk is fine. Not a numbers person: explain math in words.
 - Commits: author `veedeess <ndvadasz@gmail.com>` (set `git config user.name/user.email` in a new workspace), and no
   trailer lines at all: no co-author, no session link (user, Dec 12: the repo should show only them, nothing about
-  the assistant, like their other repo). The history was squashed to one commit on Dec 12 for this.
+  the assistant, like their other repo). The whole history was rewritten that way on Dec 12 (old notes scrubbed too).
 
 ## Per-revision workflow
 1. Firmware: `mkdir R/ESP-OBD_vN`, copy previous `.ino` (renamed) + `webpage.h`, bump `FW_VERSION`, edit.
@@ -228,8 +228,8 @@ hand_brake v30, fuel v32). New columns go at the end.
   went out as 514-byte notifications. v30 caps pieces at 240 bytes, stops silent drops, and the page waits 15 s for
   big replies. Unconfirmed fix; the Bench counters show busy/dropped and the last big reply's time.
 - Drives defined by the hand brake (v30, user's request): release = start, pull = end.
-- v35 (Dec 12): wording only, the CAN pin self-test message no longer names the assistant. Repo history squashed
-  to one commit and all notes made neutral at the user's request (see Commits under the user's rules).
+- v35 (Dec 12): wording only, the CAN pin self-test message no longer names the assistant. Repo history rewritten
+  (authors, no trailer lines, old file versions scrubbed) and all notes made neutral at the user's request (see Commits under the user's rules).
 - Glide needle flicker at night (v34, user's Dec 11 recording: steady 3,270 rpm, glide, tach width 1, night
   brightness 5): the needle split across 2 LEDs re-split ~11 times/s (rpm noise +/-10 rpm vs 72 rpm per LED) and
   cut-off levels dimmed it 5 -> 4. band() glide now has a 0.25-LED dead zone (`GLIDE_HOLD`, ~18 rpm, backlash: it

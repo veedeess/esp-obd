@@ -39,7 +39,8 @@ and `esp-obd-production-pcb.md` (future C5 hardware; the user will not change th
   background, grey buttons, white text, buttons right-aligned. Strip preview keeps real colors.
 - Libraries listed at the top of the `.ino`; structs/types near the top (Arduino IDE prototype rule).
 - The user is an automotive tech: hardware/diagnostic talk is fine. Not a numbers person: explain math in words.
-- Commits: authored as the user (`veedeess`), no trailer lines.
+- Commits: author `veedeess <ndvadasz@gmail.com>` (set `git config user.name/user.email` in a new workspace) and
+  NO `Co-Authored-By` line (user, Dec 12: the repo should show only them, like PedalScribe). No trailer lines.
 
 ## Per-revision workflow
 1. Firmware: `mkdir R/ESP-OBD_vN`, copy previous `.ino` (renamed) + `webpage.h`, bump `FW_VERSION`, edit.
@@ -53,7 +54,7 @@ and `esp-obd-production-pcb.md` (future C5 hardware; the user will not change th
    Never sync an older copy over it; `sync_dev.sh` skips that file if the repo copy differs (`FORCE_DOCS=1` only
    after checking the project doc is the newer one).
    Sync the backup: `devkit/sync_dev.sh <repo> R/ESP-OBD_vN devkit` (redacts the password/PIN and refuses
-   to sync if that fails). Then push page + `dev/` together: `git add -A && git commit` (trailers)
+   to sync if that fails). Then push page + `dev/` together: `git add -A && git commit`
    `&& git -c push.negotiate=true push`.
 6. Preview (only when the user asks): `devkit/build_preview.py <repo> devkit/fakebox.js esp-obd-preview.html`, publish
    with Artifact to the URL above.

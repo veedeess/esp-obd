@@ -45,7 +45,7 @@
 #include "webpage.h"
 
 // ===================== names / network =====================
-#define FW_VERSION "2026-12-11 v34"
+#define FW_VERSION "2026-12-12 v35"
 #define HOSTNAME  "esp-obd"        // http://esp-obd.local, OTA port name
 #define AP_SSID   "ESP-OBD"
 #define AP_PASS   "your-password"  // WPA2, 8+ characters: set your own (public copy)

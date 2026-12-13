@@ -3,7 +3,7 @@
 # downloads.arduino.cc, so everything comes from GitHub releases). Takes a few minutes.
 #   arduino-cli 1.1.1, ESP32 core 3.3.12 (C3 only), NimBLE-Arduino 2.6.0, Adafruit NeoPixel 1.15.5,
 #   and Arduino's ctags built from source (arduino-cli can't download it here).
-# Then build with build.sh.  Override install dirs with BASE (default: the current folder).
+# Then build with build.sh.  Installs under BASE (default: the current folder).
 set -e
 BASE=${BASE:-$PWD}
 mkdir -p "$BASE/bin" "$BASE/.arduino-data" "$BASE/Arduino/libraries"

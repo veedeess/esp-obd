@@ -1,15 +1,15 @@
 # ESP-OBD — developer handoff (read this first in a new chat)
 
 Everything a new chat needs to keep building ESP-OBD exactly like the previous one. Kept current
-with every revision. Last updated: 2026-12-11, firmware v34, page v25.
+with every revision. Last updated: 2026-12-12, firmware v35, page v25.
 
 ## Current versions
 | Piece | Version | Where |
 |---|---|---|
-| Firmware | v34, `FW_VERSION "2026-12-11 v34"`, `CFG_VER 10` | project doc `ESP-OBD_v34.ino` |
+| Firmware | v35, `FW_VERSION "2026-12-12 v35"`, `CFG_VER 10` | project doc `ESP-OBD_v35.ino` |
 | WiFi files page | webpage.h v12 | project doc `webpage.h` |
 | Phone gauge page | v25, `PAGE_VER '2026-12-10 v25'`, sw.js `CACHE 'esp-obd-v11'` | GitHub `veedeess/esp-obd` (GitHub Pages) |
-| Dev kit | this doc + the repo's `dev/devkit/` | repo only since Dec 4 (project `devkit/*` copies are no longer updated) |
+| Dev kit | this doc + the repo's `dev/devkit/` | repo only since Dec 4 (the project's old `devkit/*` copies are no longer updated) |
 | Preview artifact | page + fake box | the user's published artifact titled "ESP-OBD" (find it with list_artifacts; republish to it, only when the user asks) |
 
 **Backup in the GitHub repo** (`veedeess/esp-obd`, public): `dev/` holds the latest firmware as
@@ -39,12 +39,14 @@ and `esp-obd-production-pcb.md` (future C5 hardware; the user will not change th
   background, grey buttons, white text, buttons right-aligned. Strip preview keeps real colors.
 - Libraries listed at the top of the `.ino`; structs/types near the top (Arduino IDE prototype rule).
 - The user is an automotive tech: hardware/diagnostic talk is fine. Not a numbers person: explain math in words.
-- Commits: author `veedeess <ndvadasz@gmail.com>` (set `git config user.name/user.email` in a new workspace) and
-  NO `Co-Authored-By` line (user, Dec 12: the repo should show only them, like PedalScribe). No trailer lines.
+- Commits: author `veedeess <ndvadasz@gmail.com>` (set `git config user.name/user.email` in a new workspace), and no
+  trailer lines at all: no co-author, no session link (user, Dec 12: the repo should show only them, nothing about
+  the assistant, like their other repo). The history was squashed to one commit on Dec 12 for this.
 
 ## Per-revision workflow
 1. Firmware: `mkdir R/ESP-OBD_vN`, copy previous `.ino` (renamed) + `webpage.h`, bump `FW_VERSION`, edit.
-2. Build: `devkit/build.sh R/ESP-OBD_vN outN` (first run `devkit/setup_build.sh` in a fresh workspace).
+2. Build: `devkit/build.sh R/ESP-OBD_vN outN`, run from the build folder (first run `devkit/setup_build.sh` there in a
+   fresh workspace; both default to the current folder, or set `BASE`).
 3. Page (if needed): edit `index.html` in the repo clone (single file, all JS inline), bump `PAGE_VER` and the
    sw.js `CACHE` name, update `fakebox.js` for any protocol change, update test expectations.
 4. Test: `devkit/run_tests.sh <repo dir> <path to webpage.h>` (needs "ALL TESTS PASSED"); look at screenshots
@@ -226,6 +228,8 @@ hand_brake v30, fuel v32). New columns go at the end.
   went out as 514-byte notifications. v30 caps pieces at 240 bytes, stops silent drops, and the page waits 15 s for
   big replies. Unconfirmed fix; the Bench counters show busy/dropped and the last big reply's time.
 - Drives defined by the hand brake (v30, user's request): release = start, pull = end.
+- v35 (Dec 12): wording only, the CAN pin self-test message no longer names the assistant. Repo history squashed
+  to one commit and all notes made neutral at the user's request (see Commits under the user's rules).
 - Glide needle flicker at night (v34, user's Dec 11 recording: steady 3,270 rpm, glide, tach width 1, night
   brightness 5): the needle split across 2 LEDs re-split ~11 times/s (rpm noise +/-10 rpm vs 72 rpm per LED) and
   cut-off levels dimmed it 5 -> 4. band() glide now has a 0.25-LED dead zone (`GLIDE_HOLD`, ~18 rpm, backlash: it

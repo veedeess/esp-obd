@@ -1,14 +1,14 @@
 # ESP-OBD — developer handoff (read this first in a new chat)
 
 Everything a new chat needs to keep building ESP-OBD exactly like the previous one. Kept current
-with every revision. Last updated: 2026-12-12, firmware v35, page v25.
+with every revision. Last updated: 2026-12-17, firmware v36, page v26.
 
 ## Current versions
 | Piece | Version | Where |
 |---|---|---|
-| Firmware | v35, `FW_VERSION "2026-12-12 v35"`, `CFG_VER 10` | project doc `ESP-OBD_v35.ino` |
+| Firmware | v36, `FW_VERSION "2026-12-17 v36"`, `CFG_VER 10` | project doc `ESP-OBD_v36.ino` |
 | WiFi files page | webpage.h v12 | project doc `webpage.h` |
-| Phone gauge page | v25, `PAGE_VER '2026-12-10 v25'`, sw.js `CACHE 'esp-obd-v11'` | GitHub `veedeess/esp-obd` (GitHub Pages) |
+| Phone gauge page | v26, `PAGE_VER '2026-12-17 v26'`, sw.js `CACHE 'esp-obd-v12'` | GitHub `veedeess/esp-obd` (GitHub Pages) |
 | Dev kit | this doc + the repo's `dev/devkit/` | repo only since Dec 4 (the project's old `devkit/*` copies are no longer updated) |
 | Preview artifact | page + fake box | the user's published artifact titled "ESP-OBD" (find it with list_artifacts; republish to it, only when the user asks) |
 
@@ -93,7 +93,7 @@ I2C GPIO6/7 (mounted on a sloped panel, auto-leveled); SD SPI CS3 MOSI20 SCK8 MI
 status LED GPIO2 active-LOW. 12 V from DLC pin 16 via buck feeds board + strip (strip is always powered:
 parasitic draw is a known limit; the user's answer is the future C5 board). UltraGauge shares the bus on a splitter.
 
-## Firmware architecture (v34)
+## Firmware architecture (v36)
 - **Two boot modes** (BLE + WiFi don't fit in the C3's RAM together): Bluetooth mode (normal, ~80 KB free) and
   Files mode (hotspot ESP-OBD + web server + ArduinoOTA, BLE off, ~77 KB free). Switch via BLE route `/files`
   (RTC_NOINIT `bootMark`, software restart, phone clock kept). Back to BT when the phone leaves the WiFi (20 s),
@@ -143,6 +143,12 @@ parasitic draw is a known limit; the user's answer is the future C5 board). Ultr
   (`FUEL_FILL_RISE`) above `lowRaw` after 2 s of steady readings, or `/tank?fill=1`; within the first mile a higher
   level raises `startRaw` (cluster still settling). mpg = miles / ((start - low) x 0.0585), shown after 20 mi and 1
   gal; range = gallons left x (this tank's mpg, else last tank's). Saved every mile, on fill/new low and at sleep.
+- **Upshift reminder (v36)**: `upTick()` 10 Hz. Gear 1-4 known, clutch out, engine running, pedal (0x0FD, fresh
+  500 ms) <= `cfg.upPedal` %, and speed x `cfg.k[gear+1]` >= `cfg.upRpm` (next gear's rpm). Window restarts on a
+  gear change or when speed leaves +/- `cfg.upMph` of its start; after `cfg.upSec` s `upRemind` = true (recording
+  note on each start). stripTick: tach band and the next gear's dot skip drawing on the off half of each blink
+  (`cfg.upHz` flashes/s, shared clock); that dot shows even with dots off. Live byte 67 bit 0, CSV `upshift`.
+  Defaults on, 2200 rpm, 20 s, 30 %, 5 mph, 2 Hz (Config fields appended, no CFG_VER bump). Not in Demo.
 - **Freshness**: `fresh(i)` with no age = 2 s (`FRESH_MS`), except volts = 8 s (`FRESH_VOLT_MS`, v25). Used by
   the live packet and the CSV rows, so both follow it. Explicit ages (`fresh(i, 500)` etc.) are unchanged.
 - **Settings**: `struct Config` saved as bytes in NVS. Append new fields at the end (older saves load with
@@ -170,7 +176,8 @@ Live packet (little-endian, int16 0x8000 = no value), 64 bytes:
 - 58 shift count u8, 59-60 MAP kPa x10 (v24), 61-62 brake pressure raw (v24; page shows /100 as "bar", unverified)
 - 63 traction control (v27): bits 0-1 TC (0 unknown, 1 off, 2 on), bits 2-3 request (1 sending, 2 confirmed,
   3 not accepted), bits 4-7 finished-request count (page toasts each result once)
-- 64-65 fuel gallons x100 (v32, int16), 66 fuel % (0-100) + 0x80 when low, 0xFF = no reading (packet is 67 bytes)
+- 64-65 fuel gallons x100 (v32, int16), 66 fuel % (0-100) + 0x80 when low, 0xFF = no reading
+- 67 bit 0 upshift reminder (v36; packet is 68 bytes)
 Info JSON (kind 4) also has `tank:[miles, gal used, mpg (0 = not yet), last tank mpg, range mi (-1 = unknown)]` (v32).
 
 ## .rec recording format
@@ -180,8 +187,8 @@ time_unit_us=10, columns=..., settings=<cfg JSON>), then records `[type u8][t u3
 0x10 decoded CSV row `[len u16][text]`, 0x11 mark `[n u16]`, 0x12 note `[len u16][text]`, 0x13 clock `[unix u32][us u32]`.
 CSV columns (v24): `ms,rpm,mph,coolant_F,iat_F,adv_deg,tps_pct,load_pct,volts,stft_pct,ltft_pct,gear,lon_g,lat_g,
 mark,fl_mph,fr_mph,rl_mph,rr_mph,pedal_pct,gear_pcm,acc_car_lon,acc_car_lat,imu_lon,imu_lat,brake,clutch,
-steer_deg,steer_raw,yaw_raw,yaw2_raw,brkp_20f,brkp_212,map_kpa,tc_on,hand_brake,fuel_raw,fuel_pct,fuel_gal` (tc_on v27,
-hand_brake v30, fuel v32). New columns go at the end.
+steer_deg,steer_raw,yaw_raw,yaw2_raw,brkp_20f,brkp_212,map_kpa,tc_on,hand_brake,fuel_raw,fuel_pct,fuel_gal,upshift` (tc_on v27,
+hand_brake v30, fuel v32, upshift v36). New columns go at the end.
 
 ## Phone page notes
 - Gauges canvas: 320 x 300 virtual px, uppercase 5x7 font only (digits, A-Z, `- . % / °`). Row 4: MAP (kPa +
@@ -204,6 +211,9 @@ hand_brake v30, fuel v32). New columns go at the end.
   under BRAKE. Retro VFD: 8th bar FUEL (bars pitch 43, all slabs amber when low) + LOW FUEL telltale (`VTT` entries
   take an optional text scale). Line under the gauges (`#fuelBar`): gallons, mpg (or last tank's), range.
   Setup > Car setup > Fuel: tank text (`fillTank()`) and a two-tap "I filled up" (`/tank?fill=1`).
+- Upshift reminder (v26): UPSHIFT blinks (same rate as the strip, `upBlinkOn()`) as an amber tag in the 8-bit RPM
+  box (takes turns with TC OFF), in the Analog tach's SHIFT lamp, and as a Retro VFD telltale (16, 90). Settings at
+  the end of Setup > Gauge look & shift light ("Upshift reminder" subsection). Test: `devkit/upshift.js`.
 - Strip button in the header shows only while connected (no room next to Connect).
 - Layout (v21, user's design): status line on its own full-width row under the header buttons (never clipped).
   Tabs: Gauges | G-meter | Drives | Setup. Setup groups, in the user's order: Recording, Files & firmware,
@@ -228,6 +238,8 @@ hand_brake v30, fuel v32). New columns go at the end.
   went out as 514-byte notifications. v30 caps pieces at 240 bytes, stops silent drops, and the page waits 15 s for
   big replies. Unconfirmed fix; the Bench counters show busy/dropped and the last big reply's time.
 - Drives defined by the hand brake (v30, user's request): release = start, pull = end.
+- Upshift reminder (v36, user's request): "next gear" threshold is the rpm after the upshift (>= 2200), cruising =
+  light pedal + steady speed, blink until upshift or cruising stops, UPSHIFT word on the page; all configurable.
 - v35 (Dec 12): wording only, the CAN pin self-test message no longer names the assistant. Repo history rewritten
   (authors, no trailer lines, old file versions scrubbed) and all notes made neutral at the user's request (see Commits under the user's rules).
 - Glide needle flicker at night (v34, user's Dec 11 recording: steady 3,270 rpm, glide, tach width 1, night

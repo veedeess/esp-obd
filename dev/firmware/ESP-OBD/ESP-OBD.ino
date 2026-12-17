@@ -45,7 +45,7 @@
 #include "webpage.h"
 
 // ===================== names / network =====================
-#define FW_VERSION "2026-12-12 v35"
+#define FW_VERSION "2026-12-17 v36"
 #define HOSTNAME  "esp-obd"        // http://esp-obd.local, OTA port name
 #define AP_SSID   "ESP-OBD"
 #define AP_PASS   "your-password"  // WPA2, 8+ characters: set your own (public copy)
@@ -133,6 +133,13 @@ struct Config {
   uint8_t  stripOff = 0;         // 1 = strip dark (page header "Strip" button); stays off until turned back on
   // added v27
   uint8_t  tcAutoOff = 0;        // 1 = send "TC off" once per key cycle when the engine is running and TC is on
+  // added v36: upshift reminder (see upTick)
+  uint8_t  upOn     = 1;         // 1 = blink the tach and the next gear's dot when cruising in too low a gear
+  uint16_t upRpm    = 2200;      // ... if the next gear would still give at least this rpm
+  uint8_t  upSec    = 20;        // ... after cruising this long (s)
+  uint8_t  upPedal  = 30;        // cruising = pedal under this % ...
+  uint8_t  upMph    = 5;         // ... and speed within +/- this many mph of where it started
+  uint8_t  upHz     = 2;         // blink rate, flashes per second
 } cfg;
 
 Preferences prefs;
@@ -325,6 +332,7 @@ bool     tcrWant = false, tcrAuto = false, tcAutoDone = false;
 uint32_t tcrT = 0;
 char     tcMsg[48] = "";
 uint32_t brkP20FT = 0, brkP212T = 0;
+bool     upRemind = false;   // v36: upshift reminder active (upTick)
 bool     clutchIn = false;   // clutch in (pedal switch, or PCM F if the switch is missing) while moving
 int8_t   prevGear = -1;      // last real gear before the clutch went in (0-4)
 // shift log: every clutch-in while moving, 50 Hz, 0.5 s before to 0.5 s after the new gear
@@ -1625,6 +1633,35 @@ void gearTick() {
   if (!moving && !clutchIn && curGear < 0) prevGear = -1;
 }
 
+// ===================== upshift reminder (v36) =====================
+// Cruising in a gear when the next one up would still give at least cfg.upRpm (e.g. 4th at 2,750 ->
+// 5th at 2,210): after cfg.upSec of light pedal (under cfg.upPedal %) and steady speed (within +/- cfg.upMph
+// of where it started, same gear, clutch out), the strip blinks the tach and the next gear's dot together at
+// cfg.upHz and the page shows UPSHIFT. It stops when any of that stops being true: upshift, clutch in,
+// more pedal, speed change. Needs the pedal signal (0x0FD); not in Demo.
+void upTick(uint32_t now) {
+  static uint32_t last = 0, t0 = 0;
+  static float spd0 = 0;
+  static int8_t g0 = -1;
+  if (now - last < 100) return;                           // 10 Hz
+  last = now;
+  bool ok = cfg.upOn && !cfg.demo && !clutchIn && curGear >= 0 && curGear < 4 &&
+            fresh(P_RPM, 1000) && pv[P_RPM] >= ENGINE_ON_RPM && fresh(P_SPD, 1000) &&
+            pedalT && now - pedalT < 500 && pedalRaw <= cfg.upPedal * 2 &&
+            pv[P_SPD] * cfg.k[curGear + 1] >= cfg.upRpm;
+  if (!ok) { t0 = 0; upRemind = false; return; }
+  float spd = pv[P_SPD];
+  if (!t0 || curGear != g0 || fabsf(spd - spd0) > cfg.upMph) { t0 = now; spd0 = spd; g0 = curGear; }
+  bool on = now - t0 >= cfg.upSec * 1000UL;
+  if (on && !upRemind) {                                  // note it in the recording once per reminder
+    char ev[80];
+    snprintf(ev, sizeof ev, "Upshift reminder: gear %d at %.0f rpm, %.0f mph (gear %d would be %.0f rpm)",
+             curGear + 1, pv[P_RPM], spd, curGear + 2, spd * cfg.k[curGear + 1]);
+    recText(0x12, ev, strlen(ev));
+  }
+  upRemind = on;
+}
+
 // ===================== shift log =====================
 // Every clutch-in while moving: record at 50 Hz from 0.5 s before until 0.5 s after the PCM reports
 // the new gear. The clutch pedal switch (0x190) marks the clutch-in window; without it, the PCM's F
@@ -2150,10 +2187,13 @@ void stripTick(uint32_t now) {
   briS = (briS < 0) ? briT : briS + (briT - briS) * 0.08f;            // ~0.2 s brightness fade
   bool spdOk = fresh(P_SPD, 1000);
   if (spdOk) spdS += (pv[P_SPD] - spdS) * 0.15f;                      // smooths OBD's 0.6 mph steps
+  // upshift reminder (v36): tach and next gear's dot blink together; that dot shows even with dots off
+  int8_t upG = upRemind ? curGear + 1 : -1;
+  bool upDark = upRemind && ((now / (500u / cfg.upHz)) & 1);   // off half of each flash
   for (int g = 0; g < 5; g++) {
     int8_t ref = clutchIn ? prevGear : curGear;       // clutch in: targets from the gear before the shift
-    bool want = live && cfg.dots && spdOk && pv[P_SPD] > 3 && g != ref &&
-                !(cfg.dots == 2 && ref >= 0 && abs(g - ref) != 1);
+    bool want = (live && cfg.dots && spdOk && pv[P_SPD] > 3 && g != ref &&
+                !(cfg.dots == 2 && ref >= 0 && abs(g - ref) != 1)) || (live && g == upG);
     vis[g] += ((want ? 1.0f : 0.0f) - vis[g]) * 0.12f;                // dots fade in and out
   }
 
@@ -2168,17 +2208,18 @@ void stripTick(uint32_t now) {
       for (int g = 0; g < 5; g++) {
         float p = rpmToPos(spdS * cfg.k[g]);
         if (vis[g] < 0.01f || p < 0 || p > NUM_LEDS - 1) { holdG[g] = NO_HOLD; continue; }
+        if (g == upG && upDark) continue;                 // blink off phase
         float s = bri * 0.6f * vis[g];
         if (two) band(p, cfg.gearW, (cfg.gearCol >> 16 & 255) * s, (cfg.gearCol >> 8 & 255) * s, (cfg.gearCol & 255) * s, false, holdG[g]);
         else     band(p, cfg.gearW, GEAR_RGB[g][0] * s, GEAR_RGB[g][1] * s, GEAR_RGB[g][2] * s, false, holdG[g]);
       }
       // rev needle. Glide eases the 100 Hz rpm a little so it doesn't shimmer; snap uses it raw.
       rpmS = (cfg.motion == 1 && rpmS > 0) ? rpmS + (rpm - rpmS) * 0.35f : rpm;
-      if (rpm >= 400) {
+      if (rpm >= 400 && !upDark) {
         float p = constrain(rpmToPos(rpmS), 0.0f, (float)(NUM_LEDS - 1));
         uint32_t c = two ? cfg.tachCol : 0xFFFFFF;
         band(p, cfg.tachW, (c >> 16 & 255) * bri, (c >> 8 & 255) * bri, (c & 255) * bri, two, holdT);
-      } else holdT = NO_HOLD;
+      } else if (!upDark) holdT = NO_HOLD;
     }
   } else {
     holdT = NO_HOLD; rpmS = 0;
@@ -2227,7 +2268,7 @@ bool sdMount() {
 const char LOG_COLS[] =
   "ms,rpm,mph,coolant_F,iat_F,adv_deg,tps_pct,load_pct,volts,stft_pct,ltft_pct,gear,lon_g,lat_g,mark,fl_mph,fr_mph,rl_mph,rr_mph,"
   "pedal_pct,gear_pcm,acc_car_lon,acc_car_lat,imu_lon,imu_lat,brake,clutch,steer_deg,steer_raw,yaw_raw,yaw2_raw,"
-  "brkp_20f,brkp_212,map_kpa,tc_on,hand_brake,fuel_raw,fuel_pct,fuel_gal";
+  "brkp_20f,brkp_212,map_kpa,tc_on,hand_brake,fuel_raw,fuel_pct,fuel_gal,upshift";
 
 void openLog() {                         // starts a recording (.rec)
   if (logF || !sdMount()) return;
@@ -2302,6 +2343,7 @@ void logTick(uint32_t now) {
   col(fuelOk(), ",%.0f", fuelRaw);           // v32: fuel level raw (0x430 b0)
   col(fuelOk(), ",%.1f", fuelGal(fuelRaw) * 100 / TANK_GAL);   // % of the tank
   col(fuelOk(), ",%.2f", fuelGal(fuelRaw)); // gallons
+  col(true, ",%.0f", upRemind ? 1 : 0);      // v36: upshift reminder on
   recText(0x10, line, n);
 }
 
@@ -2647,6 +2689,7 @@ void blePutLive(uint32_t now) {
   float gal = cfg.demo ? 7.3f : fuelGal(fuelRaw);
   i16(gal, 100, fo);
   b[n++] = fo ? (uint8_t)(lroundf(gal * 100 / TANK_GAL) | (!cfg.demo && fuelRaw <= FUEL_LOW_RAW ? 0x80 : 0)) : 0xFF;
+  b[n++] = upRemind ? 1 : 0;   // v36, byte 67: bit 0 upshift reminder (packet is 68 bytes)
   bleQueue(1, b, n, true);
 }
 
@@ -2773,16 +2816,18 @@ void handleFwDone() {
 }
 
 String cfgJson() {
-  char b[600];
+  char b[720];
   snprintf(b, sizeof b,
     "{\"rpmLo\":%u,\"rpmHi\":%u,\"shift\":%u,\"bri\":%u,\"briNight\":%u,\"night\":%u,\"flip\":%u,\"flash\":%u,\"dots\":%u,"
     "\"k\":[%.1f,%.1f,%.1f,%.1f,%.1f],\"fwd\":%u,\"flipZ\":%u,\"logHz\":%u,\"demo\":%u,"
     "\"autoDim\":%u,\"lat\":%.3f,\"lon\":%.3f,\"canTx\":%u,"
-    "\"motion\":%u,\"tachW\":%u,\"gearW\":%u,\"colors\":%u,\"tachCol\":\"#%06lx\",\"gearCol\":\"#%06lx\",\"stripOff\":%u,\"tcAuto\":%u}",
+    "\"motion\":%u,\"tachW\":%u,\"gearW\":%u,\"colors\":%u,\"tachCol\":\"#%06lx\",\"gearCol\":\"#%06lx\",\"stripOff\":%u,\"tcAuto\":%u,"
+    "\"upOn\":%u,\"upRpm\":%u,\"upSec\":%u,\"upPedal\":%u,\"upMph\":%u,\"upHz\":%u}",
     cfg.rpmLo, cfg.rpmHi, cfg.shiftRpm, cfg.bri, cfg.briNight, cfg.night, cfg.flip, cfg.flash, cfg.dots,
     cfg.k[0], cfg.k[1], cfg.k[2], cfg.k[3], cfg.k[4], cfg.fwd, cfg.flipZ, cfg.logHz, cfg.demo,
     cfg.autoDim, cfg.lat, cfg.lon, cfg.canTx,
-    cfg.motion, cfg.tachW, cfg.gearW, cfg.colors, (unsigned long)cfg.tachCol, (unsigned long)cfg.gearCol, cfg.stripOff, cfg.tcAutoOff);
+    cfg.motion, cfg.tachW, cfg.gearW, cfg.colors, (unsigned long)cfg.tachCol, (unsigned long)cfg.gearCol, cfg.stripOff, cfg.tcAutoOff,
+    cfg.upOn, cfg.upRpm, cfg.upSec, cfg.upPedal, cfg.upMph, cfg.upHz);
   return String(b);
 }
 
@@ -2810,6 +2855,12 @@ void handleSave() {
   cfg.colors   = argInt("colors", 0, 1, cfg.colors);
   cfg.stripOff = argInt("stripOff", 0, 1, cfg.stripOff);
   cfg.tcAutoOff = argInt("tcAuto", 0, 1, cfg.tcAutoOff);
+  cfg.upOn     = argInt("upOn", 0, 1, cfg.upOn);
+  cfg.upRpm    = argInt("upRpm", 800, 6000, cfg.upRpm);
+  cfg.upSec    = argInt("upSec", 3, 120, cfg.upSec);
+  cfg.upPedal  = argInt("upPedal", 5, 100, cfg.upPedal);
+  cfg.upMph    = argInt("upMph", 1, 30, cfg.upMph);
+  cfg.upHz     = argInt("upHz", 1, 5, cfg.upHz);
   for (int n = 0; n < 2; n++) {                  // colors as "#rrggbb" (or "rrggbb")
     const char* key = n ? "gearCol" : "tachCol";
     if (!hasA(key)) continue;
@@ -3291,6 +3342,7 @@ void loop() {
   shiftTick(now);
   driveTick(now);
   tankTick(now);
+  upTick(now);
   timerTick(now);
   dimTick(now);
   busHealthTick(now);

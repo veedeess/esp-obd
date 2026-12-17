@@ -276,6 +276,15 @@
       <label class="row"><span>Longitude</span><input type="number" data-k="lon" step="0.01" inputmode="decimal"></label>
       <div class="bar"><span class="grow" id="dimInfo">Auto dim: waiting for the clock</span>
         <button type="button" id="geoBtn">Use phone location</button></div>
+
+      <h3 class="sub">Upshift reminder <button type="button" class="qbtn" data-q="hUp" aria-label="Explain">?</button></h3>
+      <p class="help" id="hUp" hidden>If you cruise in a gear when the next one up would still give at least the rpm below, the strip blinks the tach and the next gear's dot together, and the gauges show UPSHIFT. Cruising means a light pedal and a steady speed in the same gear for the time below. It stops as soon as you shift, press the clutch, push harder or the speed changes. Needs box firmware v36.</p>
+      <label class="row"><span>Remind me</span><input type="checkbox" data-k="upOn"></label>
+      <label class="row"><span>Next gear at least (rpm)</span><input type="number" data-k="upRpm" min="800" max="6000" step="50" inputmode="numeric"></label>
+      <label class="row"><span>After cruising (s)</span><input type="number" data-k="upSec" min="3" max="120" step="1" inputmode="numeric"></label>
+      <label class="row"><span>Pedal under (%)</span><input type="number" data-k="upPedal" min="5" max="100" step="5" inputmode="numeric"></label>
+      <label class="row"><span>Speed within ± (mph)</span><input type="number" data-k="upMph" min="1" max="30" step="1" inputmode="numeric"></label>
+      <label class="row"><span>Blinks per second</span><select data-k="upHz"><option value="1">1</option><option value="2">2</option><option value="3">3</option><option value="4">4</option><option value="5">5</option></select></label>
     </details>
 
     <details class="sec" data-sec="carsetup">
@@ -479,8 +488,16 @@ function renderPanel(p, vals, advance) {
     if (ntx) drawText(p, 'NEEDS TX', b.x + b.w - PAD_R - textWidth('NEEDS TX', 2), b.y + b.h - b.padB - 14, 2, '#8c8c8c');
     else if (b.tmpl) drawValue(p, b, vals[b.key], advance);
   }
+  // upshift reminder (v36 firmware): blinking amber tag with the word, top right of the RPM box; with TC off
+  // it takes turns with the TC OFF tag
+  const upTag = p === gauges && D.up && upBlinkOn() && Date.now() - lastMsg < 1500;
+  if (upTag) {
+    const tw = textWidth('UPSHIFT', 2), tx = 136 - 6 - tw - 8;
+    fr(p, tx, 4, tw + 8, 20, '#ffb000');
+    drawText(p, 'UPSHIFT', tx + 4, 7, 2, BLACK);
+  }
   // traction control off: amber tag with the words, top right of the RPM box (v27 firmware)
-  if (p === gauges && D.tc === 0 && Date.now() - lastMsg < 1500) {
+  if (p === gauges && !upTag && D.tc === 0 && Date.now() - lastMsg < 1500) {
     const tw = textWidth('TC OFF', 2), tx = 136 - 6 - tw - 8;
     fr(p, tx, 4, tw + 8, 20, '#ffb000');
     drawText(p, 'TC OFF', tx + 4, 7, 2, BLACK);
@@ -585,6 +602,7 @@ const tcv = $('#tcv'), tg = tcv.getContext('2d');
 let tk = 1, tLayers = null, tKey = '', tLast = 0, tWasLive = false, tSweep = -1e9;
 const clamp = (x, a, b) => Math.max(a, Math.min(b, x));
 const shiftAt = () => +C.shift || 6200;
+const upBlinkOn = () => Math.floor(Date.now() / (500 / (+C.upHz || 2))) % 2 === 0;   // same rate as the strip
 const vacIn = () => D.map == null ? null : Math.max(0, (baro - D.map) * 0.2953);   // inHg below outside air
 const FF = '"Roboto Condensed","sans-serif-condensed","Arial Narrow","Liberation Sans Narrow",Roboto,Arial,sans-serif';
 
@@ -821,7 +839,8 @@ function anDraw(c, dt, ts, L, sw) {
   const gx = T.cx - 31, gy = T.cy + T.r * 0.5 - 37;
   if (shift) { rrect(c, gx, gy, 62, 74, 3); c.fillStyle = '#fff'; c.fill(); }
   txt(c, has(D.gear) && D.gear > 0 ? String(D.gear) : '-', T.cx, gy + 39, 62, shift ? '#000' : '#fff');
-  anLamp(c, T.cx - 30, T.cy - T.r * 0.5, 60, 20, 'SHIFT', shift, '#ffb000', '#000');
+  if (L && D.up && !shift) anLamp(c, T.cx - 30, T.cy - T.r * 0.5, 60, 20, 'UPSHIFT', upBlinkOn(), '#ffb000', '#000');
+  else anLamp(c, T.cx - 30, T.cy - T.r * 0.5, 60, 20, 'SHIFT', shift, '#ffb000', '#000');
 
   // readout windows
   txt(c, has(D.mph) ? String(Math.round(D.mph)).padStart(3, ' ') : '---', S.cx, S.cy + S.r * 0.5 + 1, 18, '#f2f2f2');
@@ -869,7 +888,7 @@ const VN = 40;                                         // tach segments, 200 rpm
 const VRED = Math.round(6500 / 200);                   // first redline segment
 const vx = t => 16 + 326 * t, ve = t => 1 - (1 - t) * (1 - t);
 const vyb = t => 170 - 104 * ve(t), vth = t => 20 + 30 * t;
-const VTT = [['CHECK', 16, 12], ['BRAKE', 84, 12], ['SHIFT', 16, 38], ['LISTEN', 84, 38], ['TC OFF', 16, 64], ['LOW FUEL', 84, 64, 1.15]];
+const VTT = [['CHECK', 16, 12], ['BRAKE', 84, 12], ['SHIFT', 16, 38], ['LISTEN', 84, 38], ['TC OFF', 16, 64], ['LOW FUEL', 84, 64, 1.15], ['UPSHIFT', 16, 90, 1.2]];
 const VBARS = [
   { k: 'ect', lab: 'COOL', lo: 100, hi: 260, warn: 230, fmt: v => num(v) },
   { k: 'iat', lab: 'IAT', lo: -20, hi: 140, fmt: v => num(v) },
@@ -1020,7 +1039,7 @@ function vfDraw(c, dt, ts, L, sw) {
   vfDigit(gp, has(D.gear) && D.gear > 0 ? String(D.gear) : '-', 265, 222, 52, 100, 12);
 
   // warning words
-  const on = { CHECK: L && D.mil, BRAKE: L && D.brake, SHIFT: shift, LISTEN: L && D.lo, 'TC OFF': L && D.tc === 0, 'LOW FUEL': L && D.flow };
+  const on = { CHECK: L && D.mil, BRAKE: L && D.brake, SHIFT: shift, LISTEN: L && D.lo, 'TC OFF': L && D.tc === 0, 'LOW FUEL': L && D.flow, UPSHIFT: L && D.up && upBlinkOn() };
   for (const [s, x, y, k = 1.4] of VTT) if (on[s]) {
     const P = s === 'LISTEN' ? C1 : A1;
     vfBox(P, x, y, 60, 20); vfText(P, s, x + 30 - vfTW(s, k) / 2, y + 9.9 - 3.5 * k, k);
@@ -1240,7 +1259,7 @@ function statusLine() {
 // characteristic. Every notification is [kind][flags][payload], flags 0x40 first piece,
 // 0x80 last piece, low 6 bits a running piece number. Kinds: 1 live data, 2 strip pixels,
 // 3 reply "<id> <code> <body>", 4 box info JSON.
-const PAGE_VER = '2026-12-10 v25';
+const PAGE_VER = '2026-12-17 v26';
 const BLE_NAME = 'ESP-OBD';
 const BLE_SVC = '251bd19c-5681-4e39-a7d2-a72479e263ed';
 const BLE_TX  = '9e4e5595-8349-4640-8bad-6d1fff01095c';   // box -> phone
@@ -1365,6 +1384,7 @@ function decodeLive(m) {
     j.fuel = f === 0xFF ? null : f & 0x7F;
     j.flow = f === 0xFF ? 0 : f >> 7;
   } else { j.fgal = j.fuel = null; j.flow = 0; }
+  j.up = m.length >= 68 ? dv.getUint8(67) & 1 : 0;   // v36 firmware: upshift reminder
   return j;
 }
 

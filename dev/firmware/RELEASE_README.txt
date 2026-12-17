@@ -50,11 +50,14 @@ What's on the screen
 --------------------
 - Gauges: rpm, speed, gear, coolant, intake air, battery volts, ignition advance, throttle, manifold vacuum,
   brake pressure, and fuel (% and gallons).
-- Warnings are always words, never just a color: CHECK, BRAKE, SHIFT, TC OFF, LOW FUEL.
+- Warnings are always words, never just a color: CHECK, BRAKE, SHIFT, UPSHIFT, TC OFF, LOW FUEL.
 - Fuel line: gallons left, mpg for this tank (after about 20 miles) and miles of range. If you top off less
   than about a gallon, tap "I filled up" in Setup > Car setup > Fuel (twice).
 - Windshield strip: the rev needle moves across the strip with rpm, colored dots show where each gear will
   land, and the whole strip flashes red at your shift rpm. It dims automatically at night.
+- Upshift reminder: cruise too long in a gear when the next one up would still be above 2,200 rpm, and the
+  needle and the next gear's dot blink together (UPSHIFT on the phone). Settings in Setup > Gauge look &
+  shift light.
 
 
 Troubleshooting

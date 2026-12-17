@@ -1,7 +1,8 @@
 /* ===== PREVIEW ONLY: a fake ESP-OBD so the page runs with no box attached ===== */
 const CFG = { rpmLo: 1000, rpmHi: 6500, shift: 6200, bri: 40, briNight: 6, night: 0, flip: 0, flash: 1, dots: 1,
   k: [240, 122, 76, 56, 45], fwd: 0, flipZ: 0, logHz: 10, demo: 1, autoDim: 1, lat: 42.73, lon: -84.55, canTx: 0,
-  motion: 0, tachW: 1, gearW: 1, colors: 0, tachCol: '#ffffff', gearCol: '#ff0000', stripOff: 0, tcAuto: 0 };
+  motion: 0, tachW: 1, gearW: 1, colors: 0, tachCol: '#ffffff', gearCol: '#ff0000', stripOff: 0, tcAuto: 0,
+  upOn: 1, upRpm: 2200, upSec: 20, upPedal: 30, upMph: 5, upHz: 2 };
 const S = { mph: 0, g: 0, phase: 0, phaseT: 0, last: performance.now(), lon: 0, lat: 0 };
 const DTC = { stored: ['P0133'], pending: ['P0171'], perm: [], mil: 1, busyUntil: 0, res: null, msg: '' };
 let LAST = null;
@@ -354,7 +355,7 @@ const fakeApi = async (url, opt = {}) => {
     }
   }
   function live(L) {
-    const b = new DataView(new ArrayBuffer(67)); let o = 0;
+    const b = new DataView(new ArrayBuffer(68)); let o = 0;
     const i16 = (v, sc) => { b.setInt16(o, v == null ? -32768 : Math.max(-32767, Math.min(32767, Math.round(v * sc))), true); o += 2; };
     [['rpm', 1], ['mph', 10], ['ect', 1], ['iat', 1], ['adv', 10], ['tps', 1], ['load', 1], ['volt', 100], ['stft', 10], ['ltft', 10],
      ['lon', 1000], ['lat', 1000], ['t30', 100], ['t60', 100], ['b60', 100], ['t8', 100], ['trap8', 1], ['r35', 100], ['r57', 100],
@@ -371,6 +372,7 @@ const fakeApi = async (url, opt = {}) => {
     const F = FB.fuel;                               // v32: fuel gallons x100, then % (+0x80 low), 0xFF = no reading
     i16(F ? F.pct * 12.4 / 100 : null, 100);
     b.setUint8(o++, F ? (Math.round(F.pct) | (F.pct <= 15 ? 0x80 : 0)) : 0xFF);
+    b.setUint8(o++, FB.up ? 1 : 0);                  // v36: upshift reminder
     return new Uint8Array(b.buffer);
   }
   // fake shift log: when the simulated gear goes up, make a shift shaped like the captured 1-2

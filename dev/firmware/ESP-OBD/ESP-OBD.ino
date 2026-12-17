@@ -45,7 +45,7 @@
 #include "webpage.h"
 
 // ===================== names / network =====================
-#define FW_VERSION "2026-12-17 v36"
+#define FW_VERSION "2026-12-17 v37"
 #define HOSTNAME  "esp-obd"        // http://esp-obd.local, OTA port name
 #define AP_SSID   "ESP-OBD"
 #define AP_PASS   "your-password"  // WPA2, 8+ characters: set your own (public copy)
@@ -140,6 +140,8 @@ struct Config {
   uint8_t  upPedal  = 30;        // cruising = pedal under this % ...
   uint8_t  upMph    = 5;         // ... and speed within +/- this many mph of where it started
   uint8_t  upHz     = 2;         // blink rate, flashes per second
+  // added v37
+  uint8_t  upPedalMin = 5;       // cruising also needs pedal above this %, so coasting / engine braking doesn't count
 } cfg;
 
 Preferences prefs;
@@ -1635,7 +1637,8 @@ void gearTick() {
 
 // ===================== upshift reminder (v36) =====================
 // Cruising in a gear when the next one up would still give at least cfg.upRpm (e.g. 4th at 2,750 ->
-// 5th at 2,210): after cfg.upSec of light pedal (under cfg.upPedal %) and steady speed (within +/- cfg.upMph
+// 5th at 2,210): after cfg.upSec of light pedal (above cfg.upPedalMin %, so coasting and engine braking
+// don't count, and under cfg.upPedal %, so climbing a hill doesn't) and steady speed (within +/- cfg.upMph
 // of where it started, same gear, clutch out), the strip blinks the tach and the next gear's dot together at
 // cfg.upHz and the page shows UPSHIFT. It stops when any of that stops being true: upshift, clutch in,
 // more pedal, speed change. Needs the pedal signal (0x0FD); not in Demo.
@@ -1647,7 +1650,7 @@ void upTick(uint32_t now) {
   last = now;
   bool ok = cfg.upOn && !cfg.demo && !clutchIn && curGear >= 0 && curGear < 4 &&
             fresh(P_RPM, 1000) && pv[P_RPM] >= ENGINE_ON_RPM && fresh(P_SPD, 1000) &&
-            pedalT && now - pedalT < 500 && pedalRaw <= cfg.upPedal * 2 &&
+            pedalT && now - pedalT < 500 && pedalRaw >= cfg.upPedalMin * 2 && pedalRaw <= cfg.upPedal * 2 &&
             pv[P_SPD] * cfg.k[curGear + 1] >= cfg.upRpm;
   if (!ok) { t0 = 0; upRemind = false; return; }
   float spd = pv[P_SPD];
@@ -2822,12 +2825,12 @@ String cfgJson() {
     "\"k\":[%.1f,%.1f,%.1f,%.1f,%.1f],\"fwd\":%u,\"flipZ\":%u,\"logHz\":%u,\"demo\":%u,"
     "\"autoDim\":%u,\"lat\":%.3f,\"lon\":%.3f,\"canTx\":%u,"
     "\"motion\":%u,\"tachW\":%u,\"gearW\":%u,\"colors\":%u,\"tachCol\":\"#%06lx\",\"gearCol\":\"#%06lx\",\"stripOff\":%u,\"tcAuto\":%u,"
-    "\"upOn\":%u,\"upRpm\":%u,\"upSec\":%u,\"upPedal\":%u,\"upMph\":%u,\"upHz\":%u}",
+    "\"upOn\":%u,\"upRpm\":%u,\"upSec\":%u,\"upPedal\":%u,\"upMph\":%u,\"upHz\":%u,\"upPedalMin\":%u}",
     cfg.rpmLo, cfg.rpmHi, cfg.shiftRpm, cfg.bri, cfg.briNight, cfg.night, cfg.flip, cfg.flash, cfg.dots,
     cfg.k[0], cfg.k[1], cfg.k[2], cfg.k[3], cfg.k[4], cfg.fwd, cfg.flipZ, cfg.logHz, cfg.demo,
     cfg.autoDim, cfg.lat, cfg.lon, cfg.canTx,
     cfg.motion, cfg.tachW, cfg.gearW, cfg.colors, (unsigned long)cfg.tachCol, (unsigned long)cfg.gearCol, cfg.stripOff, cfg.tcAutoOff,
-    cfg.upOn, cfg.upRpm, cfg.upSec, cfg.upPedal, cfg.upMph, cfg.upHz);
+    cfg.upOn, cfg.upRpm, cfg.upSec, cfg.upPedal, cfg.upMph, cfg.upHz, cfg.upPedalMin);
   return String(b);
 }
 
@@ -2861,6 +2864,7 @@ void handleSave() {
   cfg.upPedal  = argInt("upPedal", 5, 100, cfg.upPedal);
   cfg.upMph    = argInt("upMph", 1, 30, cfg.upMph);
   cfg.upHz     = argInt("upHz", 1, 5, cfg.upHz);
+  cfg.upPedalMin = argInt("upPedalMin", 0, 50, cfg.upPedalMin);
   for (int n = 0; n < 2; n++) {                  // colors as "#rrggbb" (or "rrggbb")
     const char* key = n ? "gearCol" : "tachCol";
     if (!hasA(key)) continue;

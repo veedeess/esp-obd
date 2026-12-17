@@ -278,10 +278,11 @@
         <button type="button" id="geoBtn">Use phone location</button></div>
 
       <h3 class="sub">Upshift reminder <button type="button" class="qbtn" data-q="hUp" aria-label="Explain">?</button></h3>
-      <p class="help" id="hUp" hidden>If you cruise in a gear when the next one up would still give at least the rpm below, the strip blinks the tach and the next gear's dot together, and the gauges show UPSHIFT. Cruising means a light pedal and a steady speed in the same gear for the time below. It stops as soon as you shift, press the clutch, push harder or the speed changes. Needs box firmware v36.</p>
+      <p class="help" id="hUp" hidden>If you cruise in a gear when the next one up would still give at least the rpm below, the strip blinks the tach and the next gear's dot together, and the gauges show UPSHIFT. Cruising means a steady speed in the same gear for the time below, with the gas pedal between the two pedal settings: a little pedal, so coasting and engine braking don't count, but not so much that climbing a hill does. It stops as soon as you shift, press the clutch, push harder or the speed changes. Needs box firmware v36.</p>
       <label class="row"><span>Remind me</span><input type="checkbox" data-k="upOn"></label>
       <label class="row"><span>Next gear at least (rpm)</span><input type="number" data-k="upRpm" min="800" max="6000" step="50" inputmode="numeric"></label>
       <label class="row"><span>After cruising (s)</span><input type="number" data-k="upSec" min="3" max="120" step="1" inputmode="numeric"></label>
+      <label class="row"><span>Pedal above (%)</span><input type="number" data-k="upPedalMin" min="0" max="50" step="1" inputmode="numeric"></label>
       <label class="row"><span>Pedal under (%)</span><input type="number" data-k="upPedal" min="5" max="100" step="5" inputmode="numeric"></label>
       <label class="row"><span>Speed within ± (mph)</span><input type="number" data-k="upMph" min="1" max="30" step="1" inputmode="numeric"></label>
       <label class="row"><span>Blinks per second</span><select data-k="upHz"><option value="1">1</option><option value="2">2</option><option value="3">3</option><option value="4">4</option><option value="5">5</option></select></label>
@@ -1259,7 +1260,7 @@ function statusLine() {
 // characteristic. Every notification is [kind][flags][payload], flags 0x40 first piece,
 // 0x80 last piece, low 6 bits a running piece number. Kinds: 1 live data, 2 strip pixels,
 // 3 reply "<id> <code> <body>", 4 box info JSON.
-const PAGE_VER = '2026-12-17 v26';
+const PAGE_VER = '2026-12-17 v27';
 const BLE_NAME = 'ESP-OBD';
 const BLE_SVC = '251bd19c-5681-4e39-a7d2-a72479e263ed';
 const BLE_TX  = '9e4e5595-8349-4640-8bad-6d1fff01095c';   // box -> phone

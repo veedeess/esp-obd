@@ -1,14 +1,14 @@
 # ESP-OBD — developer handoff (read this first in a new chat)
 
 Everything a new chat needs to keep building ESP-OBD exactly like the previous one. Kept current
-with every revision. Last updated: 2026-12-17, firmware v36, page v26.
+with every revision. Last updated: 2026-12-17, firmware v37, page v27.
 
 ## Current versions
 | Piece | Version | Where |
 |---|---|---|
-| Firmware | v36, `FW_VERSION "2026-12-17 v36"`, `CFG_VER 10` | project doc `ESP-OBD_v36.ino` |
+| Firmware | v37, `FW_VERSION "2026-12-17 v37"`, `CFG_VER 10` | project doc `ESP-OBD_v37.ino` |
 | WiFi files page | webpage.h v12 | project doc `webpage.h` |
-| Phone gauge page | v26, `PAGE_VER '2026-12-17 v26'`, sw.js `CACHE 'esp-obd-v12'` | GitHub `veedeess/esp-obd` (GitHub Pages) |
+| Phone gauge page | v27, `PAGE_VER '2026-12-17 v27'`, sw.js `CACHE 'esp-obd-v13'` | GitHub `veedeess/esp-obd` (GitHub Pages) |
 | Dev kit | this doc + the repo's `dev/devkit/` | repo only since Dec 4 (the project's old `devkit/*` copies are no longer updated) |
 | Preview artifact | page + fake box | the user's published artifact titled "ESP-OBD" (find it with list_artifacts; republish to it, only when the user asks) |
 
@@ -93,7 +93,7 @@ I2C GPIO6/7 (mounted on a sloped panel, auto-leveled); SD SPI CS3 MOSI20 SCK8 MI
 status LED GPIO2 active-LOW. 12 V from DLC pin 16 via buck feeds board + strip (strip is always powered:
 parasitic draw is a known limit; the user's answer is the future C5 board). UltraGauge shares the bus on a splitter.
 
-## Firmware architecture (v36)
+## Firmware architecture (v37)
 - **Two boot modes** (BLE + WiFi don't fit in the C3's RAM together): Bluetooth mode (normal, ~80 KB free) and
   Files mode (hotspot ESP-OBD + web server + ArduinoOTA, BLE off, ~77 KB free). Switch via BLE route `/files`
   (RTC_NOINIT `bootMark`, software restart, phone clock kept). Back to BT when the phone leaves the WiFi (20 s),
@@ -144,7 +144,7 @@ parasitic draw is a known limit; the user's answer is the future C5 board). Ultr
   level raises `startRaw` (cluster still settling). mpg = miles / ((start - low) x 0.0585), shown after 20 mi and 1
   gal; range = gallons left x (this tank's mpg, else last tank's). Saved every mile, on fill/new low and at sleep.
 - **Upshift reminder (v36)**: `upTick()` 10 Hz. Gear 1-4 known, clutch out, engine running, pedal (0x0FD, fresh
-  500 ms) <= `cfg.upPedal` %, and speed x `cfg.k[gear+1]` >= `cfg.upRpm` (next gear's rpm). Window restarts on a
+  500 ms) between `cfg.upPedalMin` (v37, default 5) and `cfg.upPedal` %, and speed x `cfg.k[gear+1]` >= `cfg.upRpm` (next gear's rpm). Window restarts on a
   gear change or when speed leaves +/- `cfg.upMph` of its start; after `cfg.upSec` s `upRemind` = true (recording
   note on each start). stripTick: tach band and the next gear's dot skip drawing on the off half of each blink
   (`cfg.upHz` flashes/s, shared clock); that dot shows even with dots off. Live byte 67 bit 0, CSV `upshift`.
@@ -238,6 +238,8 @@ hand_brake v30, fuel v32, upshift v36). New columns go at the end.
   went out as 514-byte notifications. v30 caps pieces at 240 bytes, stops silent drops, and the page waits 15 s for
   big replies. Unconfirmed fix; the Bench counters show busy/dropped and the last big reply's time.
 - Drives defined by the hand brake (v30, user's request): release = start, pull = end.
+- Pedal floor for the reminder (v37, user's idea): 0 % pedal (coasting, engine braking downhill) no longer counts
+  as cruising. Uses the pedal (0x0FD), not the throttle blade (0x424, ~12 % at idle, moves on its own).
 - Upshift reminder (v36, user's request): "next gear" threshold is the rpm after the upshift (>= 2200), cruising =
   light pedal + steady speed, blink until upshift or cruising stops, UPSHIFT word on the page; all configurable.
 - v35 (Dec 12): wording only, the CAN pin self-test message no longer names the assistant. Repo history rewritten

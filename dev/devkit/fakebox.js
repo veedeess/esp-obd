@@ -2,7 +2,7 @@
 const CFG = { rpmLo: 1000, rpmHi: 6500, shift: 6200, bri: 40, briNight: 6, night: 0, flip: 0, flash: 1, dots: 1,
   k: [240, 122, 76, 56, 45], fwd: 0, flipZ: 0, logHz: 10, demo: 1, autoDim: 1, lat: 42.73, lon: -84.55, canTx: 0,
   motion: 0, tachW: 1, gearW: 1, colors: 0, tachCol: '#ffffff', gearCol: '#ff0000', stripOff: 0, tcAuto: 0,
-  upOn: 1, upRpm: 2200, upSec: 20, upPedal: 30, upMph: 5, upHz: 2 };
+  upOn: 1, upRpm: 2200, upSec: 20, upPedal: 30, upMph: 5, upHz: 2, upPedalMin: 5 };
 const S = { mph: 0, g: 0, phase: 0, phaseT: 0, last: performance.now(), lon: 0, lat: 0 };
 const DTC = { stored: ['P0133'], pending: ['P0171'], perm: [], mil: 1, busyUntil: 0, res: null, msg: '' };
 let LAST = null;

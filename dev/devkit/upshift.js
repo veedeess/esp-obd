@@ -33,9 +33,9 @@ let bad = 0; const ok = (c, m) => { console.log((c ? 'PASS ' : 'FAIL ') + m); if
   await p.click('nav button[data-tab=setup]');
   await p.evaluate(() => { document.querySelector('details[data-sec=look]').open = true; });
   await p.waitForTimeout(500);
-  const v = await p.evaluate(() => ['upOn', 'upRpm', 'upSec', 'upPedal', 'upMph', 'upHz'].map(k => {
+  const v = await p.evaluate(() => ['upOn', 'upRpm', 'upSec', 'upPedalMin', 'upPedal', 'upMph', 'upHz'].map(k => {
     const e = document.querySelector(`[data-k=${k}]`); return e.type === 'checkbox' ? e.checked : e.value; }));
-  ok(JSON.stringify(v) === JSON.stringify([true, '2200', '20', '30', '5', '2']), 'settings filled: ' + JSON.stringify(v));
+  ok(JSON.stringify(v) === JSON.stringify([true, '2200', '20', '5', '30', '5', '2']), 'settings filled: ' + JSON.stringify(v));
   await p.$eval('[data-k=upRpm]', e => e.scrollIntoView());
   await p.fill('[data-k=upRpm]', '2300'); await p.$eval('[data-k=upRpm]', e => e.dispatchEvent(new Event('change')));
   await p.waitForTimeout(600);

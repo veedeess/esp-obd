@@ -372,7 +372,7 @@
         <div class="bar"><span class="grow"></span>
           <button type="button" class="qbtn" data-q="hFuel" aria-label="Explain">?</button>
           <button type="button" id="fillBtn">I filled up</button></div>
-        <p class="help" id="hFuel" hidden>Fuel level comes from the car's own fuel gauge signal. Gallons are scaled from a fill-up receipt (12.4 gal tank). Tank mpg is miles since the last fill-up divided by gallons used since then; it shows after about 20 miles and 1 gallon (the signal only moves about 2 miles at a time). Range is gallons left times this tank's mpg, or the last tank's until this one has enough. The box notices a fill-up by itself when the level jumps about a gallon. For a smaller top-off, tap I filled up (twice, so a stray tap can't wipe the tank). LOW FUEL shows at about 2 gallons left. Live mpg on the gauges is different: the box works it out from the engine's air, ten times a second, then corrects it against the fuel gauge, so it gets better over the first tanks.</p>
+        <p class="help" id="hFuel" hidden>Fuel level comes from the car's own fuel gauge signal. Gallons are scaled from a fill-up receipt (12.4 gal tank). Tank mpg is miles since the last fill-up divided by gallons used since then; it shows after about 20 miles and 1 gallon (the signal only moves about 2 miles at a time). Range is gallons left times this tank's mpg, or the last tank's until this one has enough. The box notices a fill-up by itself when the level jumps about a gallon. For a smaller top-off, tap I filled up (twice, so a stray tap can't wipe the tank). LOW FUEL shows at about 2 gallons left. Live mpg on the gauges is different: it comes from the engine computer's own count of the fuel it injects, ten times a second. The box then corrects it against the fuel gauge, so it gets better over the first tanks.</p>
       </details>
     </details>
 
@@ -1324,7 +1324,8 @@ function fillTank() {
     (t[2] > 0 ? `This tank ${t[2].toFixed(1)} mpg. ` : 'This tank: mpg after about 20 mi and 1 gal. ') +
     (t[3] > 0 ? `Last tank ${t[3].toFixed(1)} mpg. ` : '') +
     (t[4] >= 0 ? `Range about ${Math.round(t[4])} mi. ` : '') +
-    (!D.econ ? '' : D.econ[1] >= 1.5 ? `Live mpg is matched to ${D.econ[1].toFixed(0)} gal on the fuel gauge.` : 'Live mpg is an estimate until the gauge has moved 1.5 gal.');
+    (!D.econ ? '' : D.econ[2] ? 'Live mpg uses the engine computer\'s fuel count' + (D.econ[1] >= 1.5 ? `, matched to ${D.econ[1].toFixed(0)} gal on the fuel gauge.` : ', not matched to the fuel gauge yet (after 1.5 gal).')
+      : D.econ[1] >= 1.5 ? `Live mpg is matched to ${D.econ[1].toFixed(0)} gal on the fuel gauge.` : 'Live mpg is an estimate until the gauge has moved 1.5 gal.');
 }
 let fillArm = 0;
 $('#fillBtn').addEventListener('click', async () => {
@@ -1401,8 +1402,8 @@ function statusLine() {
 // characteristic. Every notification is [kind][flags][payload], flags 0x40 first piece,
 // 0x80 last piece, low 6 bits a running piece number. Kinds: 1 live data, 2 strip pixels,
 // 3 reply "<id> <code> <body>", 4 box info JSON, 5 file data (4-byte offset, then the bytes).
-const PAGE_VER = '2026-12-22 v30';
-const FW_WANT = 40;                      // box firmware this page was made for (Setup says so when the box is older)
+const PAGE_VER = '2026-12-22 v31';
+const FW_WANT = 41;                      // box firmware this page was made for (Setup says so when the box is older)
 const BLE_NAME = 'ESP-OBD';
 const BLE_SVC = '251bd19c-5681-4e39-a7d2-a72479e263ed';
 const BLE_TX  = '9e4e5595-8349-4640-8bad-6d1fff01095c';   // box -> phone
@@ -1906,6 +1907,21 @@ $('#zeroBtn').addEventListener('click', async () => {
 $('#resetPeaks').addEventListener('click', () => { peak.acc = peak.brk = peak.lat = 0; trail.length = 0; });
 $('#clearBest').addEventListener('click', () => fetch('/t0').then(() => toast('Times cleared')).catch(() => toast('No connection')));
 
+// Which PIDs the engine computer answers (v41 firmware). D.pids = [1 read / 2 no answer / 0 not yet, list 00, 20, 40, 60], a
+// list's top bit being the first PID after it. The box reads them once and keeps them.
+const hasPid = n => { const m = D.pids && D.pids[1 + ((n - 1) >> 5)]; return !!m && !!((m >>> (31 - ((n - 1) & 31))) & 1); };
+function pidRows() {
+  const q = D.pids;
+  if (!q) return [];
+  if (q[0] !== 1) return [['Air-fuel ratio', q[0] === 2 ? 'not checked: the engine computer didn\'t answer'
+    : 'not checked yet: ' + (D.lo ? 'turn on Transmit' : D.ot ? 'unplug the other scan tool for 10 seconds, engine running' : D.st !== 'RUN' ? 'start the engine' : 'asking now')]];
+  const span = (a, b) => { for (let n = a; n <= b; n++) if (hasPid(n)) return true; return false; };
+  const real = span(0x24, 0x2B) || span(0x34, 0x3B), want = hasPid(0x44);
+  const more = [[0x5C, 'oil temp'], [0x62, 'torque'], [0x5E, 'fuel rate'], [0x3C, 'catalyst temp'], [0x33, 'air pressure']].filter(x => hasPid(x[0])).map(x => x[1]);
+  return [['Air-fuel ratio', real && want ? 'available: measured and target' : real ? 'available: measured' : want ? 'target only, not measured' : 'not available'],
+    ['Engine also answers', more.join(', ') || 'nothing new'],
+    ['Engine PID lists', q.slice(1).filter(Boolean).map(v => v.toString(16).toUpperCase().padStart(8, '0')).join(' ')]];
+}
 function fillSys() {
   const on = BT.state === 'on';
   const rows = [
@@ -1922,6 +1938,7 @@ function fillSys() {
     ...(on && D.bat ? [['Last engine start', D.bat[0] < 0 ? 'not seen: the key has to be on a few seconds first'
       : `${D.bat[0].toFixed(1)} V before` + (D.bat[1] > 0 ? `, lowest ${D.bat[1].toFixed(1)} V cranking` : ', cranking not seen')]] : []),
     ['Outside temp', on ? (D.oat != null ? Math.round(D.oat) + '°F' : 'no signal') : '—'],
+    ...(on ? pidRows() : []),
     ['Steering learned', on && D.bal ? (D.bal[0] < 60 ? `${Math.round(D.bal[0])} s of curves so far` : `from ${Math.round(D.bal[0] / 60)} min of curves`) : '—'],
     ['Clock', on ? (D.ts ? 'set from this phone' : 'not set yet') : '—'],
     ['Screen awake', 'wakeLock' in navigator ? 'on' : 'not supported'],

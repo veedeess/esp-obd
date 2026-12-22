@@ -55,10 +55,12 @@ What's on the screen
 - Warnings are always words, never just a color: CHECK, BRAKE, SHIFT, UPSHIFT, TC OFF, LOW FUEL, LOW VOLTS.
 - LOW VOLTS means the alternator isn't charging (engine running) or the battery is low (engine off).
   Setup > Bench & system > System info shows the battery voltage at the last engine start.
+- Air-fuel ratio: System info says whether your engine computer can report it. The box asks once, with
+  Transmit on, the engine running and no other scan tool plugged in.
 - Fuel line: gallons left, mpg for this tank (after about 20 miles) and miles of range. If you top off less
   than about a gallon, tap "I filled up" in Setup > Car setup > Fuel (twice).
-- MPG is worked out from the engine and corrected against the fuel gauge, so it gets better over the first
-  tanks.
+- MPG comes from the engine computer's own count of the fuel it injects, corrected against the fuel gauge,
+  so it gets better over the first tanks.
 - Balance (G-meter tab) says whether the car turns less (understeer) or more (oversteer) than the steering
   wheel asks for. It learns the car's normal steering by itself in gentle curves.
 - Windshield strip: the rev needle moves across the strip with rpm, colored dots show where each gear will

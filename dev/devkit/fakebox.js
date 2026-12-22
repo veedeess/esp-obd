@@ -1,6 +1,6 @@
 /* ===== PREVIEW ONLY: a fake ESP-OBD so the page runs with no box attached =====
    Keep it in step with the firmware: FW below, /cfg keys, live packet, strip drawing, /canids. */
-const FW = '2026-12-22 v40';
+const FW = '2026-12-22 v41';
 const CFG = { rpmLo: 1000, rpmHi: 6500, shift: 6200, bri: 40, briNight: 6, night: 0, flip: 0, flash: 1, dots: 1,
   k: [240, 122, 76, 56, 45], fwd: 1, flipZ: 0, logHz: 10, demo: 1, autoDim: 1, lat: 42.73, lon: -84.55, canTx: 0,
   motion: 0, tachW: 1, gearW: 1, colors: 0, tachCol: '#ffffff', gearCol: '#ff0000', stripOff: 0, tcAuto: 0,
@@ -54,7 +54,7 @@ function timerStep(v, t, lon) {
 
 const SM = { spd: 0, vis: [0, 0, 0, 0, 0], rpmS: 0, holdT: null, holdG: [null, null, null, null, null] };
 const GLIDE_HOLD = 0.25;
-function stripHex(rpm, mph, gear, now) {          // same drawing rules as firmware v40 (stripTick, band)
+function stripHex(rpm, mph, gear, now) {          // same drawing rules as firmware v41 (stripTick, band)
   const N = 80, px = Array.from({ length: N }, () => [0, 0, 0]);
   const bri = (CFG.night ? CFG.briNight : CFG.bri) / 255;
   const put = (i, c, a, top) => {
@@ -316,7 +316,8 @@ const fakeApi = async (url, opt = {}) => {
   const FB = window.FAKEBOX = { mtu: +(new URLSearchParams(location.search).get('mtu') || 517), paired: false, conn: false, subbed: false,
     q: [], reqs: [], log: [], remembered: !!new URLSearchParams(location.search).get('remember'),
     logs: LOGS, fuel: { pct: 59 }, tank: [154.2, 4.94, 31.2, 30.5, 228],
-    econ: [0.94, 5.1], balI: [340, 3, 1, 0.46, 38, 28, 0], bat: [12.3, 9.8] };   // v39: live mpg correction; seconds learned + last corner   // v32: tank = mi, gal used, mpg, last tank mpg, range
+    econ: [0.94, 5.1, 1], balI: [340, 3, 1, 0.46, 38, 28, 0], bat: [12.3, 9.8],
+    pids: [1, 0xBE3EA813, 0x80020001, 0xFED08480, 0] };   // v41: PID lists (made up past the first); v39: live mpg correction; seconds learned + last corner   // v32: tank = mi, gal used, mpg, last tank mpg, range
   const wait = ms => new Promise(r => setTimeout(r, ms));
   class Chr extends EventTarget {
     constructor(uuid) { super(); this.uuid = uuid; this.value = null; }
@@ -492,7 +493,7 @@ const fakeApi = async (url, opt = {}) => {
       }
       if (now - tI >= 1000) {
         tI = now; const L = FB.L || sim();
-        queue(4, new TextEncoder().encode(JSON.stringify({ log: L.log, mode: 'Bluetooth', ssid: 'ESP-OBD', ip: '192.168.4.1', host: 'esp-obd.local', cli: 0, fw: window.FAKEBOX?.fw || FW, mtu: FB.mtu, files: 1, bt: [3, 0, 4900, 180], tank: FB.tank, econ: FB.econ, bal: FB.balI, bat: FB.bat })), true);
+        queue(4, new TextEncoder().encode(JSON.stringify({ log: L.log, mode: 'Bluetooth', ssid: 'ESP-OBD', ip: '192.168.4.1', host: 'esp-obd.local', cli: 0, fw: window.FAKEBOX?.fw || FW, mtu: FB.mtu, files: 1, bt: [3, 0, 4900, 180], tank: FB.tank, econ: FB.econ, bal: FB.balI, bat: FB.bat, pids: FB.pids })), true);
       }
     }
     sendSome();

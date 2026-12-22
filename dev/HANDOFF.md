@@ -1,14 +1,14 @@
 # ESP-OBD — developer handoff (read this first in a new chat)
 
 Everything a new chat needs to keep building ESP-OBD exactly like the previous one. Kept current
-with every revision. Last updated: 2026-12-22, firmware v40, page v30.
+with every revision. Last updated: 2026-12-22, firmware v41, page v31.
 
 ## Current versions
 | Piece | Version | Where |
 |---|---|---|
-| Firmware | v40, `FW_VERSION "2026-12-22 v40"`, `CFG_VER 11` | project doc `ESP-OBD_v40.ino` |
+| Firmware | v41, `FW_VERSION "2026-12-22 v41"`, `CFG_VER 11` | project doc `ESP-OBD_v41.ino` |
 | WiFi files page | webpage.h v12 | project doc `webpage.h` |
-| Phone gauge page | v30, `PAGE_VER '2026-12-22 v30'`, sw.js `CACHE 'esp-obd-v16'` | GitHub `veedeess/esp-obd` (GitHub Pages) |
+| Phone gauge page | v31, `PAGE_VER '2026-12-22 v31'`, sw.js `CACHE 'esp-obd-v17'` | GitHub `veedeess/esp-obd` (GitHub Pages) |
 | Dev kit | this doc + the repo's `dev/devkit/` | repo only since Dec 4 (the project's old `devkit/*` copies are no longer updated) |
 | Preview artifact | page + fake box | the user's published artifact titled "ESP-OBD" (find it with list_artifacts; republish to it, only when the user asks) |
 
@@ -95,7 +95,7 @@ I2C GPIO6/7 (mounted on a sloped panel, auto-leveled); SD SPI CS3 MOSI20 SCK8 MI
 status LED GPIO2 active-LOW. 12 V from DLC pin 16 via buck feeds board + strip (strip is always powered:
 parasitic draw is a known limit; the user's answer is the future C5 board). UltraGauge shares the bus on a splitter.
 
-## Firmware architecture (v40)
+## Firmware architecture (v41)
 - **Two boot modes** (BLE + WiFi don't fit in the C3's RAM together): Bluetooth mode (normal, ~80 KB free) and
   Files mode (hotspot ESP-OBD + web server + ArduinoOTA, BLE off, ~77 KB free). Switch via BLE route `/files`
   (RTC_NOINIT `bootMark`, software restart, phone clock kept). Back to BT when the phone leaves the WiFi (20 s),
@@ -155,13 +155,16 @@ parasitic draw is a known limit; the user's answer is the future C5 board). Ultr
   band and the next gear's dot skip drawing on the off half of each blink (`cfg.upHz` flashes/s, shared clock); that
   dot shows even with dots off. Live byte 67 bit 0, CSV `upshift`. Defaults on, 2200 rpm, 20 s, 5-30 %, 5 mph, 2 Hz.
   `/save` keeps `upPedal` at least 5 above `upPedalMin`. Not in Demo.
-- **Live mpg (v39)**: `econTick()` 10 Hz. `fuelGph()`: air from MAP x rpm / IAT (1.596 L), filling 66 % at part throttle
+- **Live mpg (v39, real fuel count since v41)**: `econTick()` 10 Hz. Fuel = 0x280 b2, the engine computer's running count of
+  injected fuel (`fuelSee()` -> `fcSum`, `FUEL_CNT_GAL` = 1/32 ml). It counts 0-254 and wraps at 255 (0xFF is never sent).
+  Frame every 50 ms, new value every 100 ms; missing for 250 ms (`fuelReal()`) = the estimate takes over. The estimate,
+  `fuelGph()`: air from MAP x rpm / IAT (1.596 L), filling 66 % at part throttle
   rising to 92 % from 80 to 94 kPa, fuel at 14.1:1 (12.8 at full throttle), 2,820 g/gal; 0 when torque (0x200) reads
   <= -11 over 1,000 rpm (fuel cut while coasting). Replay: 32 mpg at 73 mph (Dec 11), 38 at 64 mph (Dec 3), idle
-  0.20 gal/h. `kFuel()` corrects it against the fuel gauge (`struct Econ`, NVS "econ"): gauge gallons / worked-out
-  gallons over past tanks (newest ~15 gal) plus this tank once 1.5 gal are used, with 3 gal of "no change" as a start.
+  0.20 gal/h. The count gives 29.7, 38.6 and 0.18-0.19 gal/h on the same recordings. `kFuel()` corrects it against the fuel gauge (`struct Econ`, NVS "econ"): gauge gallons / worked-out
+  gallons over past tanks (newest ~15 gal; `econ.ver` 2 since v41, older matching is dropped) plus this tank once 1.5 gal are used, with 3 gal of "no change" as a start.
   A tank is skipped when its miles don't match the odometer within 8 % (box unplugged) or the ratio is outside 0.5-2.
-  `mpgNow` 1.5 s smoothing, 99.9 max, none under 3 mph. Per drive: `dGal` x `kFuel()`, shown from 0.3 mi.
+  `mpgNow` smoothed twice at 0.75 s (the count comes in steps), 99.9 max, none under 3 mph. Per drive: `dGal` x `kFuel()`, shown from 0.3 mi.
 - **Outside temperature (v39)**: `oatF()` from 0x430 b2-3, low 10 bits, raw / 4 - 60 C. Same number the cluster has.
 - **Understeer / oversteer (v39)**: `balTick()` 20 Hz. Yaw the wheel asks for = wheel deg / (a / v + b x v), against the
   yaw sensor (0x091 b4-5, 0.01 deg/s, zeroed at each standstill). a = 35 (14:1 x 2.489 m), b = 0.080 (both highway
@@ -212,8 +215,9 @@ Live packet (little-endian, int16 0x8000 = no value), 77 bytes:
   low volts (v40: 1 not charging, 2 battery low)
 - v39: 68-69 gal/h x100, 70-71 mpg now x10, 72-73 mpg this drive x10, 74-75 outside F x10, 76 balance % (int8, -128 = none)
 Info JSON (kind 4) also has `tank:[miles, gal used, mpg (0 = not yet), last tank mpg, range mi (-1 = unknown)]` (v32),
-`econ:[mpg correction, gallons it's matched against]` and `bal:[seconds learned, corner count, 1 left / -1 right, g, mph
-going in, understeer %, oversteer %]` (v39), `bat:[volts before the last start, lowest cranking]` (v40, -1 = not seen).
+`econ:[mpg correction, gallons it's matched against, 1 = real fuel count (v41)]` and `bal:[seconds learned, corner count, 1 left / -1 right, g, mph
+going in, understeer %, oversteer %]` (v39), `bat:[volts before the last start, lowest cranking]` (v40, -1 = not seen),
+`pids:[1 read / 2 no answer / 0 not yet, list 00, 20, 40, 60]` (v41, 0 = list not known).
 
 ## .rec recording format
 `"ESPOBDR1"`, u32 header length, header text (key=value: format, fw, start_unix, tz_offset_min, can_mode, log_hz,
@@ -258,6 +262,8 @@ into small negative times. v38 leaves them out. Volts have two decimals since v3
 - LOW VOLTS (v30): amber LOW tag in the 8-bit VOLTS box, "LOW 12.1" lamp over the Analog VOLTS window, LOW VOLT telltale
   above the Retro VFD volt bar (bar turns amber), one toast when it starts. System info: Battery, Last engine start.
   Test: `devkit/volts.js`; hooks `FAKEBOX.volt/.vlow/.bat`.
+- PID lists (v41): `pidRows()` in System info: Air-fuel ratio (24-2B / 34-3B measured, 44 target), other useful PIDs, raw
+  lists. Not read yet = says what's missing (Transmit, other scan tool, engine). Test: `devkit/pids.js`; hook `FAKEBOX.pids`.
 - Strip button in the header shows only while connected (no room next to Connect).
 - Layout (v21, user's design): status line on its own full-width row under the header buttons (never clipped).
   Tabs: Gauges | G-meter | Drives | Setup. Setup groups, in the user's order: Recording, Files & firmware,
@@ -281,6 +287,12 @@ into small negative times. v38 leaves them out. Volts have two decimals since v3
   firmware: live packet, `/cfg` keys, strip drawing.
 
 ## Decision log (why things are the way they are)
+- Real fuel count (v41): 0x280 b2, found Dec 22. Steps of 0 or 1 at idle go 254 -> 0, so 255 isn't used. 0x420 b2 is the
+  same count / 8. The size of one count (1/32 ml) is a round number that fits: 4.3 ml/s at full throttle at 2,900 rpm is
+  what 97 kPa of air needs at 12.8:1. The fuel gauge settles the last few percent through `kFuel()`.
+- PID lists (v41): asked once per box and kept in NVS "pids". Polite: Transmit on, engine running, no other scan tool (the
+  user wants the box silent while the UltraGauge talks), one request a second, 8 tries per start. Replies to another
+  tool's requests count too. Only the check is built; showing air-fuel ratio waits for the answer.
 - Volts from the broadcast (v40): 0x428 b1 / 10. All 12 PID 42 replies in the Dec 3 and Dec 11 recordings agree within
   0.13 V (14.3-14.6 V running), the engine computer sends both, and the user's Dec 8 recording (engine off) reads a
   steady 12.2 V. Same ID, byte and scale published for the Fiesta Mk5 (github.com/roncapat/Ford-Fiesta-MK5-MS-CAN-bus).
@@ -346,12 +358,7 @@ into small negative times. v38 leaves them out. Volts have two decimals since v3
 
 ## Feature ideas from data the box already sees (planned Dec 22, not built: the user picks)
 Numbers are from the Dec 3 and Dec 11 recordings.
-- **Real fuel used (found Dec 22, best next step for mpg)**: 0x280 b2 (20 Hz) is an 8-bit rolling counter of injected fuel,
-  about 1/32 ml per count. 0x420 b2 (10 Hz) is the same count at 1/8 the resolution (ratio 7.95-8.05 in three recordings).
-  It stops completely while coasting in gear (fuel cut), 138 counts/s at full throttle at 2,900 rpm, 6.2/s at idle
-  (0.19 gal/h). Gives 29.8 mpg at 73 mph (Dec 11) and 38.5 on the Dec 3 highway drive. Would replace `fuelGph()`'s
-  estimate from MAP; keep `kFuel()` to set the exact ml per count from the fuel gauge.
-- Distance counter: 0x420 b1, 8-bit rolling, 0.200 m per count. 0 change while parked.
+- Distance counter: 0x420 b1, running count 0-254, 0.200 m per count. 0 change while parked.
 - Night brightness from the headlamp switch: 0x433 b7 bit 0 (confirmed). No phone clock or location needed.
 - Engine torque / power gauge: 0x200 b4-5, offset 10000. -14 coasting, ~0 idle, 43 at 73 mph, 111 at full throttle in 5th.
   More likely lb-ft than Nm (corrected Dec 22): 43 lb-ft is the ~20 kW the car needs at 73 mph, and 111 is right at the
@@ -368,6 +375,8 @@ Numbers are from the Dec 3 and Dec 11 recordings.
 
 ## Open / possible next items
 - Brake pressure scale unverified (0x212 b6-7 raw/100 assumed bar); 0x20F b0-1 also logged.
+- To confirm in the car (v41): the PID lists (System info > Air-fuel ratio), then build a gauge if it's measured. mpg
+  against the pump after a full tank.
 - To confirm in the car (v40): an engine start (key on a few seconds first), then System info > Last engine start.
 - To confirm in the car (v39): mpg after the first tank, balance on a real corner.
 - The signals doc doesn't have the Dec 22 finds yet (0x430 b2-3, 0x433 b1-2, 0x428 b1 volts, 0x4F2 b0-2, 0x200 unit,

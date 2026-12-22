@@ -61,7 +61,7 @@ let bad = 0; const ok = (c, m) => { console.log((c ? 'PASS ' : 'FAIL ') + m); if
   await p.click('nav button[data-tab=setup]');
   await p.evaluate(() => { for (const s of ['[data-sec=carsetup]', '[data-grp=fuel]', '[data-sec=bench]', '[data-grp=sys]']) document.querySelector('details' + s).open = true; });
   await p.waitForTimeout(1300);
-  ok(/Live mpg is matched to 5 gal on the fuel gauge\./.test(await p.$eval('#tankTxt', e => e.textContent)), 'fuel text: ' + await p.$eval('#tankTxt', e => e.textContent));
+  ok(/fuel count, matched to 5 gal on the fuel gauge\./.test(await p.$eval('#tankTxt', e => e.textContent)), 'fuel text: ' + await p.$eval('#tankTxt', e => e.textContent));
   ok(/Outside temp41°F/.test(await p.$eval('#sys', e => e.textContent)) && /Steering learnedfrom 6 min of curves/.test(await p.$eval('#sys', e => e.textContent)), 'system info rows');
   ok(!errs.length, 'no page errors ' + errs.join(' | '));
   await br.close(); console.log(bad ? `${bad} FAILED` : 'ALL PASSED'); process.exit(bad ? 1 : 0);

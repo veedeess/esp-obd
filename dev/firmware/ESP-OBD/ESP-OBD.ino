@@ -45,7 +45,7 @@
 #include "webpage.h"
 
 // ===================== names / network =====================
-#define FW_VERSION "2026-12-22 v40"
+#define FW_VERSION "2026-12-22 v41"
 #define HOSTNAME  "esp-obd"        // http://esp-obd.local, OTA port name
 #define AP_SSID   "ESP-OBD"
 #define AP_PASS   "your-password"  // WPA2, 8+ characters: set your own (public copy)
@@ -208,11 +208,16 @@ struct DriveSum {            // one drive, key on to key off (v18). Saved in NVS
 };
 static_assert(offsetof(DriveSum, mgal) == 68 && sizeof(DriveSum) == 80, "DriveSum changed: update driveLoad()");
 struct Econ {                // v39: live mpg, matched to the fuel gauge. Saved in NVS ("econ") along with Tank
-  uint8_t  ver, startRaw;    // 1; fuel level when this count began (0 = not yet)
+  uint8_t  ver, startRaw;    // 2 (v41: counted from the car's own fuel count); fuel level when this count began (0 = not yet)
   uint8_t  pad[2];
-  float    est, mi;          // gallons worked out from the engine since then (before matching), miles since then
+  float    est, mi;          // gallons counted from the engine since then (before matching), miles since then
   uint32_t odo;              // odometer then, km (0 = unknown)
-  float    used, calc;       // gallons by the gauge / by the engine math over past tanks, newest ~15 gal
+  float    used, calc;       // gallons by the gauge / by the engine count over past tanks, newest ~15 gal
+};
+struct PidSup {              // v41: which PIDs the engine computer answers, read once. NVS "pids"
+  uint8_t  ver, have;        // 1; bit k = list k is known
+  uint8_t  pad[2];
+  uint32_t m[4];             // lists 00, 20, 40, 60: bit 31 = the first PID after it ... bit 0 = the next list exists
 };
 struct BalFit {              // v39: this car's normal steering, learned in gentle curves. NVS "balfit"
   uint8_t  ver, pad[3];
@@ -357,7 +362,15 @@ uint32_t oatT = 0;
 uint32_t odoKm = 0, odoT = 0;         // 0x4F2 b0-2: probable odometer, km (counts up at the right pace in all three recordings)
 int16_t  tqRaw = 0;                   // 0x200 b4-5 - 10000: engine torque, probably lb-ft. -14 = fuel cut, coasting
 uint32_t tqT = 0;
-Econ     econ = {1, 0, {0, 0}, 0, 0, 0, 0, 0};
+// v41: fuel the engine computer has injected, 0x280 b2: a running count 0-254 (255 is never sent, so it wraps at 255),
+// about 1/32 ml a count, new value every 100 ms. 0x420 b2 is the same count in steps 8 times as big. In the Dec 3 and
+// Dec 11 recordings: 0 while coasting in gear (fuel cut), 6 a second at idle, 82 at 73 mph, 138 at full throttle at 2,900 rpm.
+uint8_t  fcLast = 0;
+uint32_t fcT = 0, fcSum = 0;          // last frame; counts since the box started
+const float FUEL_CNT_GAL = 0.03125f / 3785.41f;
+PidSup   pidSup = {1, 0, {0, 0}, {0, 0, 0, 0}};
+bool     pidSupFail = false;          // asked, no answer (until the next start of the box)
+Econ     econ = {2, 0, {0, 0}, 0, 0, 0, 0, 0};
 float    gphNow = -1, mpgNow = -1;    // gallons per hour / miles per gallon right now; -1 = unknown (mpg: also when stopped)
 float    dGal = 0;                    // this drive, gallons before matching
 BalFit   balFit = {0, {0, 0, 0}, 0, 0, 0, 0, 0, 0};
@@ -1053,8 +1066,46 @@ void jobTimeout() {
   jobStep();
 }
 
+// ---- which PIDs the engine computer has (v41) ----
+// Read once and kept: list 00 names PIDs 01-20, list 20 names 21-40, and so on. Its main use is to see if air-fuel ratio
+// (24 / 34 measured, 44 target) can be asked for. Another tool's replies count too, so this can fill in without Transmit.
+int pidSupNext() {                       // next list to read, -1 = all known
+  if (!(pidSup.have & 1)) return 0;
+  for (int k = 1; k < 4; k++) {
+    if (!(pidSup.m[k - 1] & 1)) return -1;                 // the list before says there's no more
+    if (!(pidSup.have >> k & 1)) return k;
+  }
+  return -1;
+}
+void pidSupSee(int k, uint32_t v) {
+  if ((pidSup.have >> k & 1) && pidSup.m[k] == v) return;
+  pidSup.have |= 1 << k; pidSup.m[k] = v;
+  pidSupFail = false;
+  prefs.putBytes("pids", &pidSup, sizeof pidSup);
+  char ev[48];
+  snprintf(ev, sizeof ev, "PID list %02X: %08lX", k << 5, (unsigned long)v);
+  recText(0x12, ev, strlen(ev));
+  Serial.println(ev);
+}
+// Called from the poller when the bus is ours and the engine runs. True = a list was just asked for, or its reply is due.
+bool pidSupAsk(uint32_t now) {
+  static uint32_t at = 0;
+  static uint8_t tries = 0;              // 8 per start of the box: 4 lists and some spare
+  static int8_t asked = -1;
+  int k = pidSupNext();
+  if (asked >= 0 && asked == k && now - at < POLL_TIMEOUT_MS) return true;
+  asked = -1;
+  if (k < 0 || (at && now - at < 1000)) return false;      // one a second, between the normal requests
+  if (tries >= 8) { pidSupFail = true; return false; }
+  if (!canSend(0x02, 0x01, k << 5)) return false;
+  asked = k; at = lastSend = now; tries++;
+  return true;
+}
+
 // ---- live data replies (Mode 01) ----
 void mode01(const uint8_t* b, uint16_t len, uint32_t now) {
+  if (b[0] == 0x41 && len >= 6 && !(b[1] & 0x1F) && b[1] <= 0x60)        // a "which PIDs do you have" list (v41)
+    pidSupSee(b[1] >> 5, ((uint32_t)b[2] << 24) | ((uint32_t)b[3] << 16) | (b[4] << 8) | b[5]);
   if (b[0] == 0x41 && len >= 3) {
     int i = pidIndex(b[1]);
     uint8_t need = (b[1] == 0x0C || b[1] == 0x42) ? 2 : 1;
@@ -1297,6 +1348,8 @@ void canRx() {
       bcSet(P_IAT, (m.data[7] - 40) * 1.8f + 32, now);
     } else if (id == 0x428 && m.data_length_code >= 2) {     // battery volts, 10 Hz (v40)
       voltSee(m.data[1], now);
+    } else if (id == 0x280 && m.data_length_code >= 3) {     // fuel used, running count (v41)
+      fuelSee(m.data[2], now);
     } else if (id == 0x420 && m.data_length_code >= 1) {     // coolant, 10 Hz
       bcSet(P_ECT, (m.data[0] - 40) * 1.8f + 32, now);
     } else if (id == 0x231) {                                // PCM gear, 100 Hz: 1-5, F = clutch in / neutral
@@ -1480,8 +1533,9 @@ void pollTick(uint32_t now) {
   if (waitIdx >= 0) return;
   // Engine off (under ENGINE_ON_RPM for RUN_EXIT_MS): no polling at all, just listen (v26). Rpm comes
   // from the 0x201 broadcast, so the box still sees the engine start. Code read/clear jobs (above) still run.
-  if (state == S_RUN && now - pollDoneT >= POLL_GAP_MS && (fastPoll() || now - lastSend >= POLL_SLOT_MS))
-    sendRequest(nextPid());
+  if (state == S_RUN && now - pollDoneT >= POLL_GAP_MS && (fastPoll() || now - lastSend >= POLL_SLOT_MS)) {
+    if (!pidSupAsk(now)) sendRequest(nextPid());           // v41: the PID lists first, until they're known
+  }
 }
 
 // ===================== traction control (v27) =====================
@@ -2684,11 +2738,13 @@ void tankSave() { prefs.putBytes("tank", &tank, sizeof tank); prefs.putBytes("ec
 void tankLoad() {
   if (prefs.getBytesLength("tank") == sizeof tank) prefs.getBytes("tank", &tank, sizeof tank);
   if (prefs.getBytesLength("econ") == sizeof econ) prefs.getBytes("econ", &econ, sizeof econ);
-  if (econ.ver != 1) econ = {1, 0, {0, 0}, 0, 0, 0, 0, 0};
+  if (econ.ver != 2) econ = {2, 0, {0, 0}, 0, 0, 0, 0, 0};   // v41: older matching was for the estimate, start over
+  if (prefs.getBytesLength("pids") == sizeof pidSup) prefs.getBytes("pids", &pidSup, sizeof pidSup);
+  if (pidSup.ver != 1) pidSup = {1, 0, {0, 0}, {0, 0, 0, 0}};
   tankSavedMi = tank.miles;
 }
-// v39: live fuel use is worked out from the engine (fuelGph), which can be off by a good 10-20 %. The fuel gauge is slow
-// but right over gallons, so the two are compared per tank: kFuel() = gauge gallons / worked-out gallons. Past tanks
+// v39: live fuel use is counted from the engine (econTick), and the exact size of one count isn't known. The fuel gauge is
+// slow but right over gallons, so the two are compared per tank: kFuel() = gauge gallons / counted gallons. Past tanks
 // count with their newest ~15 gal, this tank joins in once the gauge has moved 1.5 gal, and 3 gal of "no change" keep
 // the first tank from jumping around. A tank whose miles don't match the odometer (box unplugged for a while) is left out.
 float econUsed() { return econ.startRaw > tank.lowRaw ? (econ.startRaw - tank.lowRaw) * FUEL_GAL_PER : 0; }
@@ -2742,8 +2798,10 @@ void tankTick(uint32_t now) {
   if (tank.miles - tankSavedMi >= 1.0f) tankSave();      // flash write once a mile at most
 }
 
-// ===================== live fuel use and mpg (v39) =====================
-// Air into the engine from manifold pressure, rpm and intake temperature (1.596 L; it has no airflow meter), then
+// ===================== live fuel use and mpg (v39, real fuel count since v41) =====================
+// Fuel is the engine computer's own count of what it injected (fuelSee). If that frame goes missing, the
+// estimate below takes over until it's back (all of v39 and v40 ran on it).
+// The estimate: air into the engine from manifold pressure, rpm and intake temperature (1.596 L; it has no airflow meter), then
 // fuel at 14.1:1 (E10), a little richer at full throttle. Filling: 66 % of the pressure's worth at part throttle (the
 // variable cams hold the valves open late), 92 % at full throttle, from the Dec 3 and Dec 11 recordings against engine torque.
 // Coasting in gear the engine cuts the fuel: torque reads -14 then, against about 0 at idle.
@@ -2758,23 +2816,39 @@ float fuelGph(uint32_t now) {
   bool full = mapKpa > 94 && pedalT && now - pedalT < 500 && pedalRaw >= 160;
   return air / (full ? 12.8f : 14.1f) * 3600 / 2820;                             // 2,820 g per gallon
 }
+void fuelSee(uint8_t c, uint32_t now) {
+  if (c == 255) return;
+  uint32_t gap = now - fcT;
+  if (fcT && gap < 400) {                                 // full throttle at the rev limit is ~340 a second: under one lap
+    int d = c - fcLast;
+    if (d < 0) d += 255;
+    if (d <= 60 + (int)(gap * 0.4f)) fcSum += d;          // more than the engine can burn = the count was restarted
+  }
+  fcLast = c; fcT = now;
+}
+bool fuelReal(uint32_t now) { return fcT && now - fcT < 250; }   // sent every 50 ms; any later would read as fuel cut
 void econTick(uint32_t now) {
-  static uint32_t last = 0;
-  static float gphS = 0, mphS = 0;
+  static uint32_t last = 0, taken = 0;
+  static float g1 = 0, g2 = 0, m1 = 0, m2 = 0;
   uint32_t dt = now - last;
   if (dt < 100) return;                                   // 10 Hz
   last = now;
+  uint32_t n = fcSum - taken;
+  taken = fcSum;
   if (cfg.demo) return;
   if (dt > 500) dt = 500;
-  bool run = fresh(P_RPM, 1000) && pv[P_RPM] >= ENGINE_ON_RPM && mapT && now - mapT < 500;
-  if (!run) { gphNow = mpgNow = -1; gphS = mphS = 0; return; }
-  float g = fuelGph(now), mph = fresh(P_SPD, 1000) ? pv[P_SPD] : 0, used = g * dt / 3600000.0f;
+  bool real = fuelReal(now);
+  bool run = fresh(P_RPM, 1000) && pv[P_RPM] >= ENGINE_ON_RPM && (real || (mapT && now - mapT < 500));
+  if (!run) { gphNow = mpgNow = -1; g1 = g2 = m1 = m2 = 0; return; }
+  float used = real ? n * FUEL_CNT_GAL : fuelGph(now) * dt / 3600000.0f;
+  float g = used * 3600000.0f / dt, mph = fresh(P_SPD, 1000) ? pv[P_SPD] : 0;
   econ.est += used; econ.mi += mph * dt / 3600000.0f;
   if (dActive) dGal += used;
-  float a = dt / (1500.0f + dt);                          // 1.5 s smoothing, both the same
-  gphS += (g - gphS) * a; mphS += (mph - mphS) * a;
-  gphNow = gphS * kFuel();
-  mpgNow = mph < 3 ? -1 : gphNow < 0.02f ? 99.9f : min(99.9f, mphS / gphNow);
+  float a = dt / (750.0f + dt);                           // smoothed twice, 0.75 s each: the count comes in steps
+  g1 += (g - g1) * a; g2 += (g1 - g2) * a;
+  m1 += (mph - m1) * a; m2 += (m1 - m2) * a;              // speed the same way, so both stay in step
+  gphNow = g2 * kFuel();
+  mpgNow = mph < 3 ? -1 : gphNow < 0.02f ? 99.9f : min(99.9f, m2 / gphNow);
 }
 float dMpgNow() { float g = dGal * kFuel(); return dActive && dDist >= 0.3f && g > 0.005f ? min(99.9f, dDist / g) : -1; }   // this drive
 
@@ -3097,17 +3171,20 @@ void bleTick(uint32_t now) {
     }
     if (now - tInfo >= 1000) {
       tInfo = now;
-      char j[560];
+      char j[680];
       int n = snprintf(j, sizeof j,
         "{\"log\":\"%s\",\"mode\":\"Bluetooth\",\"ssid\":\"%s\",\"ip\":\"192.168.4.1\",\"host\":\"%s.local\",\"cli\":0,"
         "\"fw\":\"%s\",\"mtu\":%u,\"files\":1,\"bt\":[%lu,%lu,%lu,%lu],\"tank\":[%.1f,%.2f,%.1f,%.1f,%.0f],"
-        "\"econ\":[%.2f,%.1f],\"bal\":[%.0f,%u,%d,%.2f,%u,%u,%u],\"bat\":[%.1f,%.1f]}",
+        "\"econ\":[%.2f,%.1f,%d],\"bal\":[%.0f,%u,%d,%.2f,%u,%u,%u],\"bat\":[%.1f,%.1f],"
+        "\"pids\":[%d,%lu,%lu,%lu,%lu]}",
         logName[0] ? logName + 1 : "", AP_SSID, HOSTNAME, FW_VERSION, (unsigned)bleMtu,
         (unsigned long)bleBusyN, (unsigned long)bleDropN, (unsigned long)bleBigBytes, (unsigned long)bleBigMs,
         tank.miles, tankUsed(), tankMpg(), tank.lastMpg, tankRange(),    // v32 tank: mi, gal used, mpg, last tank mpg, range
-        kFuel(), econLearned(),                                          // v39: live mpg correction, gallons it's matched against
+        kFuel(), econLearned(), fuelReal(now) ? 1 : 0,                   // v39: live mpg correction, gallons it's matched against; 1 = real fuel count (v41)
         balFit.secs, crnN, crnDir, crnG, crnMph, crnUs, crnOs,           // seconds learned; last corner: count, 1 left, g, mph, %, %
-        startRest, startMin);                                            // v40: volts before the last start, lowest cranking (-1 = not seen)
+        startRest, startMin,                                             // v40: volts before the last start, lowest cranking (-1 = not seen)
+        pidSupNext() < 0 ? 1 : pidSupFail ? 2 : 0,                       // v41: 1 = lists read, 2 = no answer; lists 00 20 40 60 (0 = not known)
+        (unsigned long)pidSup.m[0], (unsigned long)pidSup.m[1], (unsigned long)pidSup.m[2], (unsigned long)pidSup.m[3]);
       bleQueue(4, (const uint8_t*)j, min(n, (int)sizeof j - 1), true);
     }
   }

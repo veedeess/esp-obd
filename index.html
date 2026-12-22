@@ -161,7 +161,7 @@
     <div class="bar" id="tcBar" hidden><span class="grow" id="tcTxt">Traction control</span>
       <button type="button" id="tcBtn">Turn TC off</button></div>
     <div class="bar" id="fuelBar" hidden><span class="grow" id="fuelTxt">Fuel</span></div>
-    <p class="hint" id="txHint" hidden>Listen-only: advance and volts need Transmit on (Setup, Car connection). Everything else comes from the car's own broadcasts.</p>
+    <p class="hint" id="txHint" hidden>Listen-only: ignition advance needs Transmit on (Setup, Car connection). Everything else comes from the car's own broadcasts.</p>
   </div>
 
   <div class="tab" id="tab-g">
@@ -257,7 +257,7 @@
     <details class="sec" data-sec="car">
       <summary><span class="st">Car connection</span><span class="sv" data-sv="car"></span></summary>
       <label class="row"><span>Transmit on the bus <button type="button" class="qbtn" data-q="hTx" aria-label="Explain">?</button></span><input type="checkbox" id="canTx"></label>
-      <p class="help" id="hTx" hidden>Off is listen-only: the box never answers or sends, so it can't affect the car at all. It still shows anything another tool asks the PCM for, like the UltraGauge on a splitter. Needed on for ignition advance, volts, fuel trims, codes, the module scan and the TC button. RPM, speed, throttle, load and temperatures come from the car's broadcasts either way. It switches itself off if it sees bus errors.</p>
+      <p class="help" id="hTx" hidden>Off is listen-only: the box never answers or sends, so it can't affect the car at all. It still shows anything another tool asks the PCM for, like the UltraGauge on a splitter. Needed on for ignition advance, fuel trims, codes, the module scan and the TC button. RPM, speed, throttle, load, volts and temperatures come from the car's broadcasts either way. It switches itself off if it sees bus errors.</p>
       <details class="grp" data-grp="bus">
         <summary><span class="st">Bus &amp; self-test</span><span class="sv" data-sv="bus"></span></summary>
         <p class="hint" id="busInfo">Not connected</p>
@@ -530,7 +530,7 @@ function drawValue(p, box, str, advance) {
   if (box.unit) drawText(p, box.unit, x - d.g + UNIT_GAP, y, LABEL_SCALE, WHITE);
 }
 
-const NEEDS_TX = new Set(['adv', 'volt']);   // only polled values (advance, volts; trims aren't on a gauge)
+const NEEDS_TX = new Set(['adv', 'volt']);   // polled when missing: advance always, volts only if the car's own frame is gone (v40)
 
 function renderPanel(p, vals, advance) {
   if (!p.cv.clientWidth) return;
@@ -565,6 +565,12 @@ function renderPanel(p, vals, advance) {
     const tw = textWidth('BRAKE', 2), bx = 320 - 6 - tw - 8;
     fr(p, bx, 4, tw + 8, 20, '#d42a2a');
     drawText(p, 'BRAKE', bx + 4, 7, 2, WHITE);
+  }
+  // low volts (v40 firmware): amber LOW tag next to VOLTS
+  if (p === gauges && D.vlow && D.volt != null && Date.now() - lastMsg < 1500) {
+    const tw = textWidth('LOW', 2), tx = 320 - 2 - tw - 6;
+    fr(p, tx, 122, tw + 6, 18, '#ffb000');
+    drawText(p, 'LOW', tx + 3, 124, 2, BLACK);
   }
   // low fuel (v32 firmware): amber tag with the words, top right of the FUEL box
   if (p === gauges && D.flow && D.fuel != null && Date.now() - lastMsg < 1500) {
@@ -951,6 +957,7 @@ function anDraw(c, dt, ts, L, sw) {
   anLamp(c, 8, 8, 66, 22, 'CHECK', L && D.mil, '#ffb000', '#000');
   anLamp(c, 286, 8, 66, 22, 'BRAKE', L && D.brake, '#e0281e', '#fff');
   if (D.tc != null || !L) anLamp(c, 8, 34, 66, 22, 'TC OFF', L && D.tc === 0, '#ffb000', '#000');
+  if (L && D.vlow && has(D.volt)) anLamp(c, AN.volt.cx - 28, AN.volt.cy + 22, 56, 16, 'LOW ' + D.volt.toFixed(1), true, '#ffb000', '#000');   // v40: over the dial's window
   if (D.fuel != null || !L) anLamp(c, 286, 34, 66, 22, 'LOW FUEL', L && D.flow, '#ffb000', '#000');
 
   // needles last, on top
@@ -971,7 +978,7 @@ const VN = 40;                                         // tach segments, 200 rpm
 const VRED = Math.round(6500 / 200);                   // first redline segment
 const vx = t => 16 + 326 * t, ve = t => 1 - (1 - t) * (1 - t);
 const vyb = t => 170 - 104 * ve(t), vth = t => 20 + 30 * t;
-const VTT = [['CHECK', 16, 12], ['BRAKE', 84, 12], ['SHIFT', 16, 38], ['LISTEN', 84, 38], ['TC OFF', 16, 64], ['LOW FUEL', 84, 64, 1.15], ['UPSHIFT', 16, 90, 1.2]];
+const VTT = [['CHECK', 16, 12], ['BRAKE', 84, 12], ['SHIFT', 16, 38], ['LISTEN', 84, 38], ['TC OFF', 16, 64], ['LOW FUEL', 84, 64, 1.15], ['UPSHIFT', 16, 90, 1.2], ['LOW VOLT', 89, 331, 1.15]];   // LOW VOLT sits right above the VOLT readout
 const VBARS = [
   { k: 'ect', lab: 'COOL', lo: 100, hi: 260, warn: 230, fmt: v => num(v) },
   { k: 'iat', lab: 'IAT', lo: -20, hi: 140, fmt: v => num(v) },
@@ -1123,7 +1130,7 @@ function vfDraw(c, dt, ts, L, sw) {
   vfDigit(gp, has(D.gear) && D.gear > 0 ? String(D.gear) : '-', 265, 222, 52, 100, 12);
 
   // warning words
-  const on = { CHECK: L && D.mil, BRAKE: L && D.brake, SHIFT: shift, LISTEN: L && D.lo, 'TC OFF': L && D.tc === 0, 'LOW FUEL': L && D.flow, UPSHIFT: L && D.up && upBlinkOn() };
+  const on = { CHECK: L && D.mil, BRAKE: L && D.brake, SHIFT: shift, LISTEN: L && D.lo, 'TC OFF': L && D.tc === 0, 'LOW FUEL': L && D.flow, UPSHIFT: L && D.up && upBlinkOn(), 'LOW VOLT': L && D.vlow };
   for (const [s, x, y, k = 1.4] of VTT) if (on[s]) {
     const P = s === 'LISTEN' ? C1 : A1;
     vfBox(P, x, y, 60, 20); vfText(P, s, x + 30 - vfTW(s, k) / 2, y + 9.9 - 3.5 * k, k);
@@ -1137,7 +1144,7 @@ function vfDraw(c, dt, ts, L, sw) {
     else vfNum(C1, has(v) ? b.fmt(v) : null, 3, x + 8, VB.vy, 9, 20, 2.6, 3);
     const f = needle('vf' + b.k, sw ? 1 : has(v) ? (v - b.lo) / (b.hi - b.lo) : 0, dt, 16, 0.95);
     const cnt = clamp(Math.round(f * VB.n), 0, VB.n);
-    const amb = b.k === 'fuel' && L && D.flow;
+    const amb = L && ((b.k === 'fuel' && D.flow) || (b.k === 'volt' && D.vlow));
     for (let j = 0; j < cnt; j++) vfSlab(amb || (b.warn && b.lo + (j + 0.5) * (b.hi - b.lo) / VB.n >= b.warn) ? A1 : C1, b, i, j);
   });
 
@@ -1344,8 +1351,15 @@ function cornerShow() {
     : 'No corner yet. Corners over 0.2 g show up here.') + learned;
 }
 
+let vlowWas = 0;
+function voltSay(j) {                       // v40: say it once when it starts
+  if (j.vlow && j.vlow !== vlowWas && j.volt != null)
+    toast(j.vlow === 1 ? `Not charging: ${j.volt.toFixed(1)} V with the engine running` : `Battery low: ${j.volt.toFixed(1)} V, engine off`);
+  vlowWas = j.vlow;
+}
+
 function onData(j) {
-  balSee(j);
+  balSee(j); voltSay(j);
   tcShow(j);
   fuelShow();
   if (j.lat != null) {
@@ -1387,8 +1401,8 @@ function statusLine() {
 // characteristic. Every notification is [kind][flags][payload], flags 0x40 first piece,
 // 0x80 last piece, low 6 bits a running piece number. Kinds: 1 live data, 2 strip pixels,
 // 3 reply "<id> <code> <body>", 4 box info JSON, 5 file data (4-byte offset, then the bytes).
-const PAGE_VER = '2026-12-22 v29';
-const FW_WANT = 39;                      // box firmware this page was made for (Setup says so when the box is older)
+const PAGE_VER = '2026-12-22 v30';
+const FW_WANT = 40;                      // box firmware this page was made for (Setup says so when the box is older)
 const BLE_NAME = 'ESP-OBD';
 const BLE_SVC = '251bd19c-5681-4e39-a7d2-a72479e263ed';
 const BLE_TX  = '9e4e5595-8349-4640-8bad-6d1fff01095c';   // box -> phone
@@ -1515,6 +1529,7 @@ function decodeLive(m) {
     j.flow = f === 0xFF ? 0 : f >> 7;
   } else { j.fgal = j.fuel = null; j.flow = 0; }
   j.up = m.length >= 68 ? dv.getUint8(67) & 1 : 0;   // v36 firmware: upshift reminder
+  j.vlow = m.length >= 77 ? (dv.getUint8(67) >> 3) & 3 : 0;   // v40: low volts, 1 not charging, 2 battery low (engine off)
   if (m.length >= 77) {                         // v39 firmware: fuel use, mpg now / this drive, outside temp, balance
     const v = (at, sc) => { const x = dv.getInt16(at, true); return x === -32768 ? null : x / sc; };
     j.gph = v(68, 100); j.mpg = v(70, 10); j.dmpg = v(72, 10); j.oat = v(74, 10);
@@ -1674,7 +1689,7 @@ setInterval(() => {
   updateLogUi();
   $('#stat').innerHTML = statusLine();
   $('#btBtn').hidden = BT.state === 'on';
-  $('#txHint').hidden = !(D.lo && Date.now() - lastMsg < 1500 && (D.adv == null || D.volt == null));
+  $('#txHint').hidden = !(D.lo && Date.now() - lastMsg < 1500 && D.adv == null);
   const bdg = $('#celBadge'), cel = Date.now() - lastMsg < 1500 && D.mil;
   bdg.hidden = $('#celBadge2').hidden = !cel;
   if (cel) bdg.textContent = $('#celBadge2').textContent = D.dtcn || '!';
@@ -1903,6 +1918,9 @@ function fillSys() {
     ['G-meter source', on ? (D.gcar ? "car's sensor" : D.imu ? "box's sensor (car signal missing)" : 'none') : '—'],
     ['Box motion sensor', on ? (D.imu ? 'ok' : 'not found') : '—'],
     ['Brake switch', on && boxVer() >= 38 ? (D.brkOk ? 'ok' : 'no signal') : '—'], ['SD card', on ? (D.sd ? 'ok' : 'none') : '—'],
+    ['Battery', on ? (D.volt != null ? `${D.volt.toFixed(1)} V, ${D.vlow === 1 ? 'not charging' : D.vlow === 2 ? 'low' : D.rpm >= 500 ? 'engine running' : 'engine off'}` : 'no reading') : '—'],
+    ...(on && D.bat ? [['Last engine start', D.bat[0] < 0 ? 'not seen: the key has to be on a few seconds first'
+      : `${D.bat[0].toFixed(1)} V before` + (D.bat[1] > 0 ? `, lowest ${D.bat[1].toFixed(1)} V cranking` : ', cranking not seen')]] : []),
     ['Outside temp', on ? (D.oat != null ? Math.round(D.oat) + '°F' : 'no signal') : '—'],
     ['Steering learned', on && D.bal ? (D.bal[0] < 60 ? `${Math.round(D.bal[0])} s of curves so far` : `from ${Math.round(D.bal[0] / 60)} min of curves`) : '—'],
     ['Clock', on ? (D.ts ? 'set from this phone' : 'not set yet') : '—'],

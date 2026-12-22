@@ -32,7 +32,9 @@ The **Strip** button at the top turns the windshield LEDs on or off.
 
 - **Gauges:** rpm, speed, gear, coolant, intake air, battery volts, ignition advance, throttle, manifold
   vacuum, brake pressure, fuel (% and gallons), mpg (right now and this drive), and outside temperature.
-- **Warnings** are always words, never just a color: CHECK, BRAKE, SHIFT, UPSHIFT, TC OFF, LOW FUEL.
+- **Warnings** are always words, never just a color: CHECK, BRAKE, SHIFT, UPSHIFT, TC OFF, LOW FUEL, LOW VOLTS.
+- **LOW VOLTS** means the alternator isn't charging (engine running) or the battery is low (engine off). Setup > Bench &
+  system > System info shows the battery voltage at the last engine start.
 - **Fuel line:** gallons left, mpg for this tank (after about 20 miles) and miles of range. If you top off less
   than about a gallon, tap **I filled up** in Setup > Car setup > Fuel (twice).
 - **MPG** is worked out from the engine and corrected against the fuel gauge, so it gets better over the first tanks.
@@ -59,7 +61,7 @@ own, build the firmware yourself with them set (see below).
 **Connect fails or keeps asking for the PIN.** Forget ESP-OBD in the phone's Bluetooth settings and pair again.
 After a firmware update with a different PIN, you always have to do this.
 
-**Some gauges say NO TX.** Advance, volts and fuel trims have to be asked for. Turn on Transmit in Setup > Car
+**Ignition advance says NO TX.** Advance and fuel trims have to be asked for. Turn on Transmit in Setup > Car
 connection. The box stays quiet while another OBD tool is talking to the car.
 
 **Traction control button says "not accepted".** It needs Transmit on. Right after starting the car, give it

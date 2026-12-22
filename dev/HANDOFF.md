@@ -1,14 +1,14 @@
 # ESP-OBD — developer handoff (read this first in a new chat)
 
 Everything a new chat needs to keep building ESP-OBD exactly like the previous one. Kept current
-with every revision. Last updated: 2026-12-22, firmware v39, page v29.
+with every revision. Last updated: 2026-12-22, firmware v40, page v30.
 
 ## Current versions
 | Piece | Version | Where |
 |---|---|---|
-| Firmware | v39, `FW_VERSION "2026-12-22 v39"`, `CFG_VER 11` | project doc `ESP-OBD_v39.ino` |
+| Firmware | v40, `FW_VERSION "2026-12-22 v40"`, `CFG_VER 11` | project doc `ESP-OBD_v40.ino` |
 | WiFi files page | webpage.h v12 | project doc `webpage.h` |
-| Phone gauge page | v29, `PAGE_VER '2026-12-22 v29'`, sw.js `CACHE 'esp-obd-v15'` | GitHub `veedeess/esp-obd` (GitHub Pages) |
+| Phone gauge page | v30, `PAGE_VER '2026-12-22 v30'`, sw.js `CACHE 'esp-obd-v16'` | GitHub `veedeess/esp-obd` (GitHub Pages) |
 | Dev kit | this doc + the repo's `dev/devkit/` | repo only since Dec 4 (the project's old `devkit/*` copies are no longer updated) |
 | Preview artifact | page + fake box | the user's published artifact titled "ESP-OBD" (find it with list_artifacts; republish to it, only when the user asks) |
 
@@ -95,14 +95,14 @@ I2C GPIO6/7 (mounted on a sloped panel, auto-leveled); SD SPI CS3 MOSI20 SCK8 MI
 status LED GPIO2 active-LOW. 12 V from DLC pin 16 via buck feeds board + strip (strip is always powered:
 parasitic draw is a known limit; the user's answer is the future C5 board). UltraGauge shares the bus on a splitter.
 
-## Firmware architecture (v39)
+## Firmware architecture (v40)
 - **Two boot modes** (BLE + WiFi don't fit in the C3's RAM together): Bluetooth mode (normal, ~80 KB free) and
   Files mode (hotspot ESP-OBD + web server + ArduinoOTA, BLE off, ~77 KB free). Switch via BLE route `/files`
   (RTC_NOINIT `bootMark`, software restart, phone clock kept). Back to BT when the phone leaves the WiFi (20 s),
   after 10 min with no requests (`/status` polling doesn't count), `/bt`, power loss, crash, sleep, or after a
   firmware update. BLE start failure → Files mode fallback that stays until `/bt`.
 - **CAN**: listen-only by default (`cfg.canTx`). A CAN task stamps frames (esp_timer us) into `rxQ`. Broadcast
-  decoding gives rpm/speed/load/tps/iat/ect etc.; polling (Transmit on) only for advance, volts, trims, MIL, and
+  decoding gives rpm/speed/load/tps/iat/ect etc.; polling (Transmit on) only for advance, trims, MIL (volts are broadcast since v40), and
   always yields to another tool (`otherTool()`). Bus errors while transmitting → drops to listen-only.
 - **Strip**: Adafruit NeoPixel holds pixels; `ledShow()` sends them with an own RMT channel (192-symbol buffer,
   priority 3) because Adafruit's 48-symbol RMT buffer underran under BLE interrupts (yellow/green flicker after
@@ -172,7 +172,12 @@ parasitic draw is a known limit; the user's answer is the future C5 board). Ultr
   goes in the drive totals and as a note in the recording ("Corner left: 0.46 g, 38 mph in, understeer 28%, ...").
 - **DriveSum** grew from 68 to 80 bytes in v39 (fuel, outside temperature, corners); `driveLoad()` converts older saves.
   drives.csv got 8 more columns; `driveCsvUpgrade()` rewrites an older file's first line once and keeps its rows.
-- **Freshness**: `fresh(i)` with no age = 2 s (`FRESH_MS`), except volts = 8 s (`FRESH_VOLT_MS`, v25). Used by
+- **Battery volts (v40)**: 0x428 b1 / 10 at 10 Hz (`voltSee()`), ~1 s average that moves in 0.1 V steps with a dead zone
+  (the raw byte flips several times a second). PID 42 is only polled, or read from the UltraGauge, if the frame is gone.
+  LOW VOLTS (`voltLow`): 1 = engine running under 12.8 V for 20 s, 2 = engine off under 11.8 V for 10 s, off again 0.3 V
+  higher. Last engine start: `startRest` = volts just before, `startMin` = lowest in the 5 s before it runs (a dip of 0.7 V
+  or more); -1 = not seen (the box needs a few frames with the key on first). RAM only. Notes go in a recording.
+- **Freshness**: `fresh(i)` with no age = 2 s (`FRESH_MS`), except volts = 8 s (`FRESH_VOLT_MS`, v25) while the 0x428 frame is missing. Used by
   the live packet and the CSV rows, so both follow it. Explicit ages (`fresh(i, 500)` etc.) are unchanged.
 - **Settings**: `struct Config` saved as bytes in NVS. Append new fields at the end, and **for every new field bump
   `CFG_VER` and set its default in the `loadCfg()` step for the older version**. The struct's padding bytes are saved
@@ -203,11 +208,12 @@ Live packet (little-endian, int16 0x8000 = no value), 77 bytes:
 - 63 traction control (v27): bits 0-1 TC (0 unknown, 1 off, 2 on), bits 2-3 request (1 sending, 2 confirmed,
   3 not accepted), bits 4-7 finished-request count (page toasts each result once)
 - 64-65 fuel gallons x100 (v32, int16), 66 fuel % (0-100) + 0x80 when low, 0xFF = no reading
-- 67 bit 0 upshift reminder (v36), bits 1-2 balance state (v39: 1 understeer, 2 oversteer)
+- 67 bit 0 upshift reminder (v36), bits 1-2 balance state (v39: 1 understeer, 2 oversteer), bits 3-4
+  low volts (v40: 1 not charging, 2 battery low)
 - v39: 68-69 gal/h x100, 70-71 mpg now x10, 72-73 mpg this drive x10, 74-75 outside F x10, 76 balance % (int8, -128 = none)
 Info JSON (kind 4) also has `tank:[miles, gal used, mpg (0 = not yet), last tank mpg, range mi (-1 = unknown)]` (v32),
 `econ:[mpg correction, gallons it's matched against]` and `bal:[seconds learned, corner count, 1 left / -1 right, g, mph
-going in, understeer %, oversteer %]` (v39).
+going in, understeer %, oversteer %]` (v39), `bat:[volts before the last start, lowest cranking]` (v40, -1 = not seen).
 
 ## .rec recording format
 `"ESPOBDR1"`, u32 header length, header text (key=value: format, fw, start_unix, tz_offset_min, can_mode, log_hz,
@@ -249,6 +255,9 @@ into small negative times. v38 leaves them out. Volts have two decimals since v3
   a trip strip along the bottom (`TRIP`, `tripVals()`; both canvases are 360 x 622 now). G-meter tab: BALANCE box
   (`drawBal`, word stays 3 s via `balHold`) and "Last corner" text (`cornerShow()`). Live fields `balp`/`balSt`; the info
   array is `D.bal`. Test: `devkit/trip.js`; hooks `FAKEBOX.bal/.oat/.dmpg/.gph/.balI/.econ`.
+- LOW VOLTS (v30): amber LOW tag in the 8-bit VOLTS box, "LOW 12.1" lamp over the Analog VOLTS window, LOW VOLT telltale
+  above the Retro VFD volt bar (bar turns amber), one toast when it starts. System info: Battery, Last engine start.
+  Test: `devkit/volts.js`; hooks `FAKEBOX.volt/.vlow/.bat`.
 - Strip button in the header shows only while connected (no room next to Connect).
 - Layout (v21, user's design): status line on its own full-width row under the header buttons (never clipped).
   Tabs: Gauges | G-meter | Drives | Setup. Setup groups, in the user's order: Recording, Files & firmware,
@@ -272,6 +281,11 @@ into small negative times. v38 leaves them out. Volts have two decimals since v3
   firmware: live packet, `/cfg` keys, strip drawing.
 
 ## Decision log (why things are the way they are)
+- Volts from the broadcast (v40): 0x428 b1 / 10. All 12 PID 42 replies in the Dec 3 and Dec 11 recordings agree within
+  0.13 V (14.3-14.6 V running), the engine computer sends both, and the user's Dec 8 recording (engine off) reads a
+  steady 12.2 V. Same ID, byte and scale published for the Fiesta Mk5 (github.com/roncapat/Ford-Fiesta-MK5-MS-CAN-bus).
+  b0 (74-124) and b3 (51-60) unknown. 12.8 V for "not charging" leaves room for smart charging. Not seen yet: a real start.
+- Outside temperature held up on a third day: 45.5 F from the Dec 8 recording, 45 F at the nearest airport.
 - Live mpg, outside temperature, understeer/oversteer (v39, user's pick from the Dec 22 list). No setting for any of them.
   The first outside-temperature guess (0x433 b1-2 / 128 - 50) was wrong: it gave 33 F on Dec 3, when airports had 54-57 F.
   raw / 4 - 60 C gives 58.1 / 56.8 / 34.2 F for the three recordings (airports 54-57, 54-57, 30). 0x430 b2-3 is used, not
@@ -336,14 +350,6 @@ Numbers are from the Dec 3 and Dec 11 recordings.
 - Engine torque / power gauge: 0x200 b4-5, offset 10000. -14 coasting, ~0 idle, 43 at 73 mph, 111 at full throttle in 5th.
   More likely lb-ft than Nm (corrected Dec 22): 43 lb-ft is the ~20 kW the car needs at 73 mph, and 111 is right at the
   engine's rated 112 lb-ft. Logged as torque_raw since v39. Confirm with a full pull in 2nd or 3rd.
-- Volts without Transmit (checked Dec 22, not built): 0x428 b1 / 10 = volts, 10 Hz, 0.1 V steps.
-  - All 12 PID 42 replies in the three recordings agree within 0.13 V; it averages 0.05-0.10 V higher. Seen 14.3-14.6 V.
-  - The engine computer sends it (locked to 0x420 / 0x424 / 0x201 within 0.3 ms), the same module that answers PID 42.
-  - Same ID, byte and scale published for the Fiesta Mk5: github.com/roncapat/Ford-Fiesta-MK5-MS-CAN-bus ("battery/10").
-    The Mk6 page (sergeyk.kiev.ua/car/ford_CAN_bus) leaves 0x428 undecoded, but its example byte is 0x8E = 14.2 V.
-  - Still to see: a reading with the engine off (~12 V) and while cranking. The Dec 8 fill-up recording (engine off) has it.
-  - To build: `bcSet(P_VOLT, ...)`, `BC_PID[P_VOLT] = 1` (polled only if the frame is missing), back to a 2 s max age, and
-    about 1 s of smoothing, because it flips between two steps several times a second. b0 (74-80) and b3 (57-60) unknown.
 - Odometer: 0x4F2 b0-2, km (used by v39 to check a tank's miles). Compare with the dash once.
 - Clutch slip watch: rpm / mph vs `cfg.k[gear]` under load; 5th reads 44.77 +/- 0.1, so a 2 % slip is visible.
 - Steering-wheel buttons as a remote: 0x275 b1 (read only, never transmit). Use presses the cruise ignores.
@@ -356,7 +362,8 @@ Numbers are from the Dec 3 and Dec 11 recordings.
 
 ## Open / possible next items
 - Brake pressure scale unverified (0x212 b6-7 raw/100 assumed bar); 0x20F b0-1 also logged.
-- To confirm in the car (v39): outside temperature against the dash, mpg after the first tank, balance on a real corner.
+- To confirm in the car (v40): an engine start (key on a few seconds first), then System info > Last engine start.
+- To confirm in the car (v39): mpg after the first tank, balance on a real corner.
 - The signals doc doesn't have the Dec 22 finds yet (0x430 b2-3, 0x433 b1-2, 0x428 b1 volts, 0x4F2 b0-2, 0x200 unit).
 - Parasitic draw of this box (strip always powered) — user will not fix on this hardware.
 - Future: XIAO ESP32-C5 carrier board with 2 CAN (HS + MS), see carrier/production docs.

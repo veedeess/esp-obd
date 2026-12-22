@@ -45,7 +45,7 @@
 #include "webpage.h"
 
 // ===================== names / network =====================
-#define FW_VERSION "2026-12-22 v39"
+#define FW_VERSION "2026-12-22 v40"
 #define HOSTNAME  "esp-obd"        // http://esp-obd.local, OTA port name
 #define AP_SSID   "ESP-OBD"
 #define AP_PASS   "your-password"  // WPA2, 8+ characters: set your own (public copy)
@@ -271,22 +271,23 @@ class BleTxCb : public NimBLECharacteristicCallbacks {
   }
 };
 
-// How long a value counts as current. Volts gets 8 s (v25): with the UltraGauge on the bus, PID 42
-// only comes back every ~5.1 s (the box stays quiet and reads the UltraGauge's replies), so 2 s
-// blanked it for 3 s of every 5. Everything else keeps 2 s. An explicit maxAge always wins.
+// How long a value counts as current: 2 s. Volts come from the car's broadcast since v40 (0x428). Only if that frame
+// is missing they get 8 s (v25): with the UltraGauge on the bus, PID 42 then comes back every ~5.1 s, because the box
+// stays quiet and reads the UltraGauge's replies. An explicit maxAge always wins.
+extern uint32_t bcT[P_N];
 const uint32_t FRESH_MS = 2000, FRESH_VOLT_MS = 8000;
 bool fresh(int i, uint32_t maxAge = 0) {
-  if (!maxAge) maxAge = i == P_VOLT ? FRESH_VOLT_MS : FRESH_MS;
+  if (!maxAge) maxAge = i == P_VOLT && (!bcT[i] || millis() - bcT[i] > 10000) ? FRESH_VOLT_MS : FRESH_MS;
   return pt[i] && (millis() - pt[i] < maxAge);
 }
 
 // Values the car broadcasts on its own (confirmed from drive captures, live in listen-only):
 //   0x201 100 Hz: bytes 0-1 rpm, bytes 4-5 speed /100 km/h     0x420 10 Hz: byte 0 coolant -40 C
 //   0x424 10 Hz: byte 2 load, byte 6 throttle (x100/255), byte 7 intake air -40 C
-//   0x4B0 100 Hz: 4 wheel speeds (raw-10000)/100 km/h (logged only)
-// Only advance, volts, fuel trims and the check-engine status need polling (Transmit on).
+//   0x4B0 100 Hz: 4 wheel speeds (raw-10000)/100 km/h          0x428 10 Hz: byte 1 volts x10 (v40)
+// Only advance, fuel trims and the check-engine status need polling (Transmit on).
 // A broadcast value that goes stale joins the polling until it comes back.
-const bool BC_PID[P_N] = {1, 1, 1, 1, 0, 1, 1, 0, 0, 0, 0};   // rpm mph ect iat adv tps load volt stft ltft mon
+const bool BC_PID[P_N] = {1, 1, 1, 1, 0, 1, 1, 1, 0, 0, 0};   // rpm mph ect iat adv tps load volt stft ltft mon
 uint8_t rrI = 0;              // nextPid(): round-robin position over the PIDs
 
 // ===================== state =====================
@@ -343,6 +344,10 @@ const uint8_t FUEL_LOW_RAW = 18;      // ~2 gal left = FUEL LOW (the car's light
 const uint8_t FUEL_FILL_RISE = 15;    // up 15+ counts (~0.9 gal) from the lowest since the last fill = fill-up
 Tank     tank = {0, 0, {0, 0}, 0, 0};
 float    tankSavedMi = 0;
+// v40: battery voltage, 0x428 b1 / 10, 10 Hz, from the engine computer. Agrees with its own PID 42 within 0.13 V in the
+// Dec 3 and Dec 11 recordings (14.3-14.6 V, engine running) and reads 12.2 V with the engine off (Dec 8).
+uint8_t  voltLow = 0;                 // 1 = not charging (engine running), 2 = battery low (engine off)
+float    startRest = -1, startMin = -1;   // last engine start: volts just before, lowest while cranking; -1 = not seen
 // v39, from the Dec 3 and Dec 11 recordings:
 // 0x430 b2-3 (low 10 bits) = outside temperature as the cluster has it, raw / 4 - 60 C. 58 F / 57 F / 34 F against
 // 57 / 57 / 30 F at the nearest airports. The raw sensor is 0x433 b1-2, same scale, but it climbs while parked with
@@ -1290,6 +1295,8 @@ void canRx() {
       bcSet(P_LOAD, m.data[2] * 100 / 255.0f, now);
       bcSet(P_TPS, m.data[6] * 100 / 255.0f, now);
       bcSet(P_IAT, (m.data[7] - 40) * 1.8f + 32, now);
+    } else if (id == 0x428 && m.data_length_code >= 2) {     // battery volts, 10 Hz (v40)
+      voltSee(m.data[1], now);
     } else if (id == 0x420 && m.data_length_code >= 1) {     // coolant, 10 Hz
       bcSet(P_ECT, (m.data[0] - 40) * 1.8f + 32, now);
     } else if (id == 0x231) {                                // PCM gear, 100 Hz: 1-5, F = clutch in / neutral
@@ -1348,11 +1355,60 @@ void canRx() {
 bool bcFresh(int i)  { return bcT[i] && millis() - bcT[i] < BC_STALE_MS; }
 bool bcRpmFresh()    { return bcFresh(P_RPM); }
 void bcSet(int i, float v, uint32_t now) { pv[i] = v; pt[i] = now; bcT[i] = now; }
+// Battery volts from the broadcast (v40). It flips between two 0.1 V steps several times a second, so the gauge gets
+// about a 1 s average that only moves once it's clearly in the next step.
+// LOW VOLTS: engine running under 12.8 V for 20 s = the alternator isn't charging (this car's normal is 14.3-14.6; the
+// 20 s let it come up after a start). Engine off under 11.8 V for 10 s = the battery is low.
+// Engine start: volts just before, and the lowest while cranking (a dip of 0.7 V or more in the 5 s before it runs).
+const float VOLT_NOCHARGE = 12.8f, VOLT_LOW_OFF = 11.8f;
+void voltSee(uint8_t raw, uint32_t now) {
+  static float avg = 0, shown = 0, rest = 0, dip = 99;
+  static uint32_t last = 0, badT = 0, dipT = 0;
+  static int restN = 0;
+  static bool wasRun = false;
+  if (raw < 50 || raw > 180) return;                      // 5-18 V, else not a reading
+  float v = raw / 10.0f;
+  bool gap = !last || now - last > 1000;
+  last = now;
+  if (gap) { avg = shown = v; badT = 0; restN = 0; dip = 99; }
+  avg += (v - avg) * 0.1f;
+  if (fabsf(avg - shown) > 0.06f) shown = roundf(avg * 10) / 10;
+  bcSet(P_VOLT, shown, now);
+
+  bool known = fresh(P_RPM, 1000), run = known && pv[P_RPM] >= ENGINE_ON_RPM;
+  if (run != wasRun) {
+    if (run && !gap && restN >= 3) {                      // the engine just started, and the box saw it
+      startRest = rest;
+      startMin = dip < rest - 0.7f ? dip : -1;
+      char ev[80];
+      if (startMin > 0) snprintf(ev, sizeof ev, "Engine start: %.1f V before, lowest %.1f V cranking", startRest, startMin);
+      else              snprintf(ev, sizeof ev, "Engine start: %.1f V before, cranking not seen", startRest);
+      recText(0x12, ev, strlen(ev));
+    }
+    wasRun = run; badT = 0; voltLow = 0; restN = 0; dip = 99;
+  }
+  if (known && !run) {
+    if (dip < 99 && now - dipT > 5000) { dip = 99; restN = 0; }        // no start came of it: blower, lights
+    if (!restN) rest = v;
+    if (v > rest - 0.5f) { rest += (v - rest) * 0.1f; if (restN < 100) restN++; }
+    else { if (dip == 99) dipT = now; dip = min(dip, v); }
+  }
+  bool bad = known && avg < (run ? VOLT_NOCHARGE : VOLT_LOW_OFF);
+  if (voltLow) { if (avg > (run ? VOLT_NOCHARGE : VOLT_LOW_OFF) + 0.3f) { voltLow = 0; badT = 0; } }
+  else if (!bad) badT = 0;
+  else if (!badT) badT = now;
+  else if (now - badT > (run ? 20000u : 10000u)) {
+    voltLow = run ? 1 : 2;
+    char ev[80];
+    snprintf(ev, sizeof ev, run ? "Low volts: %.1f V with the engine running" : "Low volts: %.1f V, engine off", avg);
+    recText(0x12, ev, strlen(ev));
+  }
+}
 bool wantPoll(int i) { return !pdead[i] && !(BC_PID[i] && bcFresh(i)); }
 bool otherTool()  { return otherToolT && millis() - otherToolT < OTHER_TOOL_MS; }
 
 // Normal: the car broadcasts rpm/speed/load/throttle/temps, so poll only what's left
-// (advance, volts, trims, check-engine status), one request per POLL_SLOT_MS, round robin.
+// (advance, trims, check-engine status), one request per POLL_SLOT_MS, round robin.
 // No rpm/speed broadcast (stale): those two go back in every other slot at full speed.
 bool fastPoll() { return !bcFresh(P_RPM) || !bcFresh(P_SPD); }
 int nextPid() {
@@ -3012,7 +3068,9 @@ void blePutLive(uint32_t now) {
   float gal = cfg.demo ? 7.3f : fuelGal(fuelRaw);
   i16(gal, 100, fo);
   b[n++] = fo ? (uint8_t)(lroundf(gal * 100 / TANK_GAL) | (!cfg.demo && fuelRaw <= FUEL_LOW_RAW ? 0x80 : 0)) : 0xFF;
-  b[n++] = (upRemind ? 1 : 0) | (balState << 1);   // byte 67: bit 0 upshift reminder (v36), bits 1-2 balance (v39: 1 understeer, 2 oversteer)
+  // byte 67: bit 0 upshift reminder (v36), bits 1-2 balance (v39: 1 understeer, 2 oversteer), bits 3-4 low volts
+  // (v40: 1 not charging, 2 battery low with the engine off)
+  b[n++] = (upRemind ? 1 : 0) | (balState << 1) | ((!cfg.demo && bcFresh(P_VOLT) ? voltLow : 0) << 3);
   // v39, bytes 68-76 (packet is 77 bytes): gal/h x100, mpg now x10, mpg this drive x10, outside F x10, balance %
   i16(gphNow, 100, gphNow >= 0);     i16(mpgNow, 10, mpgNow >= 0);
   float dm = cfg.demo ? 31.4f : dMpgNow();
@@ -3043,12 +3101,13 @@ void bleTick(uint32_t now) {
       int n = snprintf(j, sizeof j,
         "{\"log\":\"%s\",\"mode\":\"Bluetooth\",\"ssid\":\"%s\",\"ip\":\"192.168.4.1\",\"host\":\"%s.local\",\"cli\":0,"
         "\"fw\":\"%s\",\"mtu\":%u,\"files\":1,\"bt\":[%lu,%lu,%lu,%lu],\"tank\":[%.1f,%.2f,%.1f,%.1f,%.0f],"
-        "\"econ\":[%.2f,%.1f],\"bal\":[%.0f,%u,%d,%.2f,%u,%u,%u]}",
+        "\"econ\":[%.2f,%.1f],\"bal\":[%.0f,%u,%d,%.2f,%u,%u,%u],\"bat\":[%.1f,%.1f]}",
         logName[0] ? logName + 1 : "", AP_SSID, HOSTNAME, FW_VERSION, (unsigned)bleMtu,
         (unsigned long)bleBusyN, (unsigned long)bleDropN, (unsigned long)bleBigBytes, (unsigned long)bleBigMs,
         tank.miles, tankUsed(), tankMpg(), tank.lastMpg, tankRange(),    // v32 tank: mi, gal used, mpg, last tank mpg, range
         kFuel(), econLearned(),                                          // v39: live mpg correction, gallons it's matched against
-        balFit.secs, crnN, crnDir, crnG, crnMph, crnUs, crnOs);          // seconds learned; last corner: count, 1 left, g, mph, %, %
+        balFit.secs, crnN, crnDir, crnG, crnMph, crnUs, crnOs,           // seconds learned; last corner: count, 1 left, g, mph, %, %
+        startRest, startMin);                                            // v40: volts before the last start, lowest cranking (-1 = not seen)
       bleQueue(4, (const uint8_t*)j, min(n, (int)sizeof j - 1), true);
     }
   }

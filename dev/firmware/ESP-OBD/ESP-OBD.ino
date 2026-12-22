@@ -45,7 +45,7 @@
 #include "webpage.h"
 
 // ===================== names / network =====================
-#define FW_VERSION "2026-12-22 v38"
+#define FW_VERSION "2026-12-22 v39"
 #define HOSTNAME  "esp-obd"        // http://esp-obd.local, OTA port name
 #define AP_SSID   "ESP-OBD"
 #define AP_PASS   "your-password"  // WPA2, 8+ characters: set your own (public copy)
@@ -199,6 +199,24 @@ struct DriveSum {            // one drive, key on to key off (v18). Saved in NVS
   int16_t  gFwd, gBrk, gLat; // milli-g
   uint8_t  pedalMax;         // %
   uint16_t clAvg, clBest, clWorst, dropAvg;  // clutch-in ms, rpm/s fall (0 = no shifts)
+  // added v39 (68 bytes before; driveLoad() converts saved drives from older firmware)
+  uint16_t mgal;             // fuel used, thousandths of a gallon (0 = unknown)
+  int16_t  oat;              // outside temperature, average F; -32768 = no data
+  uint16_t corners;          // corners over 0.2 g
+  uint8_t  usMax, osMax;     // strongest understeer / oversteer, %
+  uint8_t  usN, osN;         // corners that had understeer / oversteer
+};
+static_assert(offsetof(DriveSum, mgal) == 68 && sizeof(DriveSum) == 80, "DriveSum changed: update driveLoad()");
+struct Econ {                // v39: live mpg, matched to the fuel gauge. Saved in NVS ("econ") along with Tank
+  uint8_t  ver, startRaw;    // 1; fuel level when this count began (0 = not yet)
+  uint8_t  pad[2];
+  float    est, mi;          // gallons worked out from the engine since then (before matching), miles since then
+  uint32_t odo;              // odometer then, km (0 = unknown)
+  float    used, calc;       // gallons by the gauge / by the engine math over past tanks, newest ~15 gal
+};
+struct BalFit {              // v39: this car's normal steering, learned in gentle curves. NVS "balfit"
+  uint8_t  ver, pad[3];
+  float    s11, s12, s22, r1, r2, secs;   // least-squares sums; seconds of curves learned from
 };
 struct ShiftPt { uint32_t ms; uint16_t rpm, mph10; uint8_t pedal, tps, brk; };   // brk: 0 off, 1 on; pedal 0-200 (/2 %), tps 0-254; 0xFF/0xFFFF = no value
 
@@ -306,7 +324,8 @@ float    imuLon = 0, imuLat = 0;   // box IMU after leveling (fallback G source,
 bool     gCar = false;       // G-meter is on the car's sensor (else the box IMU)
 uint8_t  b190 = 0;           // 0x190 byte 2: bit 4 clutch pedal down, bit 6 brake switch (both confirmed)
 uint32_t b190T = 0;
-uint16_t yaw2Raw = 0, steerRaw = 0, yawRaw = 0;   // probable: 0x091 b4-5 (2nd yaw), 0x073 b0-1 (yaw); 0x080 b0-1 steering, offset form
+uint16_t yaw2Raw = 0, steerRaw = 0, yawRaw = 0;   // 0x091 b4-5 yaw rate, 0.01 deg/s, + left (follows steering 0.94 at 73 mph,
+                                                  // Dec 11); 0x073 b0-1 same, coarser; 0x080 b0-1 steering, offset form
 uint32_t yaw2T = 0, steerT = 0, yawT = 0;
 float    steerDeg = 0;       // 0x080 b2-3: steering wheel angle, deg, + = left (confirmed, ~453 deg to each lock)
 uint16_t brkP20F = 0, brkP212 = 0;   // probable brake pressure: 0x20F b0-1, 0x212 b6-7 (raw; 0x212/100 = bar?)
@@ -324,6 +343,25 @@ const uint8_t FUEL_LOW_RAW = 18;      // ~2 gal left = FUEL LOW (the car's light
 const uint8_t FUEL_FILL_RISE = 15;    // up 15+ counts (~0.9 gal) from the lowest since the last fill = fill-up
 Tank     tank = {0, 0, {0, 0}, 0, 0};
 float    tankSavedMi = 0;
+// v39, from the Dec 3 and Dec 11 recordings:
+// 0x430 b2-3 (low 10 bits) = outside temperature as the cluster has it, raw / 4 - 60 C. 58 F / 57 F / 34 F against
+// 57 / 57 / 30 F at the nearest airports. The raw sensor is 0x433 b1-2, same scale, but it climbs while parked with
+// the engine hot (62 F at the 57 F stop); the cluster's value doesn't.
+uint16_t oatRaw = 0;
+uint32_t oatT = 0;
+uint32_t odoKm = 0, odoT = 0;         // 0x4F2 b0-2: probable odometer, km (counts up at the right pace in all three recordings)
+int16_t  tqRaw = 0;                   // 0x200 b4-5 - 10000: engine torque, probably lb-ft. -14 = fuel cut, coasting
+uint32_t tqT = 0;
+Econ     econ = {1, 0, {0, 0}, 0, 0, 0, 0, 0};
+float    gphNow = -1, mpgNow = -1;    // gallons per hour / miles per gallon right now; -1 = unknown (mpg: also when stopped)
+float    dGal = 0;                    // this drive, gallons before matching
+BalFit   balFit = {0, {0, 0, 0}, 0, 0, 0, 0, 0, 0};
+float    balA = 35.0f, balB = 0.080f; // normal steering: wheel deg = yaw deg/s x (balA / v + balB x v), v in m/s
+int8_t   balPct = -128;               // + understeer, - oversteer, %; -128 = not cornering
+uint8_t  balState = 0;                // 0 neutral, 1 understeer, 2 oversteer
+uint8_t  crnN = 0, crnUs = 0, crnOs = 0, crnMph = 0;   // last corner: count, understeer %, oversteer %, speed in
+int8_t   crnDir = 0;                  // 1 left, -1 right
+float    crnG = 0;
 // traction control (v27, confirmed Dec 3). Status works listen-only:
 //   0x212 b4 bit 0 = TC on (10 Hz), backed by 0x211 b5 (0x48 on, 0x00 off, 100 Hz; changes ~60 ms after a request).
 // The radio's menu asks with 0x1A1 (event only, no counter/checksum): a command, then all zeros 23 ms later.
@@ -1285,6 +1323,14 @@ void canRx() {
     } else if (id == 0x430 && m.data_length_code >= 1) {     // fuel level (filtered), 10 Hz (v32)
       if (!fuelT || now - fuelT > 3000) fuelSince = now;
       fuelRaw = m.data[0]; fuelT = now;
+      if (m.data_length_code >= 4) {                         // outside temperature (v39); -50 to 60 C, else no reading
+        uint16_t o = ((m.data[2] << 8) | m.data[3]) & 0x3FF;
+        if (o >= 40 && o <= 480) { oatRaw = o; oatT = now; }
+      }
+    } else if (id == 0x200 && m.data_length_code >= 6) {     // engine torque (v39)
+      tqRaw = (int16_t)(((m.data[4] << 8) | m.data[5]) - 10000); tqT = now;
+    } else if (id == 0x4F2 && m.data_length_code >= 3) {     // odometer (v39)
+      odoKm = ((uint32_t)m.data[0] << 16) | (m.data[1] << 8) | m.data[2]; odoT = now;
     } else if (id == 0x364 && m.data_length_code >= 2) {     // MAP, kPa
       mapKpa = m.data[1] / 2.0f; mapT = now;
     } else if (id == 0x073 && m.data_length_code >= 2) {     // probable yaw rate
@@ -1812,6 +1858,9 @@ double   dEctSum, dIatSum;
 uint32_t dEctN, dIatN, dClSum, dClN, dDropN;
 uint16_t dMaxRpm, dShifts, dStops, dHeel, dClBest, dClWorst;
 double   dDropSum;
+uint16_t dCorners; uint8_t dUsMax, dOsMax, dUsN, dOsN;   // v39
+float    dOatSum; uint32_t dOatN;
+float kFuel(); bool oatOk(); float oatF(); void balSave(); void balLearn(float v, float z, float w);
 
 void driveStart(uint32_t now) {
   dActive = true; dInStop = false;
@@ -1820,6 +1869,7 @@ void driveStart(uint32_t now) {
   dDist = dTop = dGf = dGb = dGl = dPedMax = 0; dEctMax = dIatMax = -999;
   dEctSum = dIatSum = dDropSum = 0; dEctN = dIatN = dClSum = dClN = dDropN = 0;
   dMaxRpm = dShifts = dStops = dHeel = dClWorst = 0; dClBest = 0xFFFF;
+  dGal = dOatSum = 0; dOatN = 0; dCorners = 0; dUsMax = dOsMax = dUsN = dOsN = 0;
   Serial.println("Drive started");
 }
 
@@ -1831,6 +1881,14 @@ void driveShift(float dur, float drop, bool heel) {
   dClBest = min(dClBest, ms); dClWorst = max(dClWorst, ms);
   if (drop > 0) { dDropSum += drop; dDropN++; }
   if (heel) dHeel++;
+}
+
+void driveCorner(uint8_t us, uint8_t os) {   // v39: a corner over 0.2 g ended; its understeer / oversteer %, 0 = none
+  if (!dActive) return;
+  dCorners++;
+  dUsMax = max(dUsMax, us); dOsMax = max(dOsMax, os);
+  if (us && dUsN < 255) dUsN++;
+  if (os && dOsN < 255) dOsN++;
 }
 
 DriveSum driveSnap(uint32_t now) {       // the drive so far, as a summary
@@ -1846,28 +1904,58 @@ DriveSum driveSnap(uint32_t now) {       // the drive so far, as a summary
   d.pedalMax = (uint8_t)lroundf(dPedMax);
   d.clAvg = dClN ? dClSum / dClN : 0; d.clBest = dClN ? dClBest : 0; d.clWorst = dClWorst;
   d.dropAvg = dDropN ? (uint16_t)lround(dDropSum / dDropN) : 0;
+  d.mgal = (uint16_t)min(65535.0f, dGal * kFuel() * 1000 + 0.5f);
+  d.oat = dOatN ? (int16_t)lroundf(dOatSum / dOatN) : -32768;
+  d.corners = dCorners; d.usMax = dUsMax; d.osMax = dOsMax; d.usN = dUsN; d.osN = dOsN;
   return d;
+}
+
+float driveMpg(const DriveSum& d) { return d.mgal >= 10 && d.dist >= 0.3f ? min(99.9f, d.dist / (d.mgal / 1000.0f)) : 0; }   // 0 = too short
+
+const char DRIVE_COLS[] =
+  "start,duration_s,moving_s,idle_s,miles,avg_mph,top_mph,max_rpm,gear1_s,gear2_s,gear3_s,gear4_s,gear5_s,"
+  "shifts,coolant_max_f,coolant_avg_f,intake_max_f,intake_avg_f,g_accel,g_brake,g_corner,hard_stops,"
+  "pedal_max_pct,full_throttle_s,clutch_avg_ms,clutch_best_ms,clutch_worst_ms,rpm_fall_avg,heel_toe,"
+  "gallons,mpg,outside_f,corners,understeer_max_pct,oversteer_max_pct,understeer_corners,oversteer_corners";   // last 8: v39
+
+// v39 added columns: give an older drives.csv the new first line, keep its rows. If anything fails, the old file stays.
+void driveCsvUpgrade() {
+  File in = SD.open("/drives.csv", FILE_READ);
+  if (!in) return;
+  String head = in.readStringUntil('\n');
+  if (in.size() == 0 || head.indexOf(",gallons") >= 0) { in.close(); return; }
+  SD.remove("/drives.new");
+  File out = SD.open("/drives.new", FILE_WRITE);
+  if (!out) { in.close(); return; }
+  bool ok = out.println(DRIVE_COLS) > 0;
+  uint8_t b[256];
+  for (int n; ok && (n = in.read(b, sizeof b)) > 0; ) ok = out.write(b, n) == (size_t)n;
+  in.close(); out.close();
+  if (ok && SD.rename("/drives.csv", "/drives_old.csv")) {
+    if (SD.rename("/drives.new", "/drives.csv")) SD.remove("/drives_old.csv");
+    else SD.rename("/drives_old.csv", "/drives.csv");
+  } else SD.remove("/drives.new");
 }
 
 void driveCsv(const DriveSum& d) {
   if (!sdMount()) return;
+  driveCsvUpgrade();
   File f = SD.open("/drives.csv", FILE_APPEND);
   if (!f) return;
-  if (f.size() == 0)
-    f.println("start,duration_s,moving_s,idle_s,miles,avg_mph,top_mph,max_rpm,gear1_s,gear2_s,gear3_s,gear4_s,gear5_s,"
-              "shifts,coolant_max_f,coolant_avg_f,intake_max_f,intake_avg_f,g_accel,g_brake,g_corner,hard_stops,"
-              "pedal_max_pct,full_throttle_s,clutch_avg_ms,clutch_best_ms,clutch_worst_ms,rpm_fall_avg,heel_toe");
+  if (f.size() == 0) f.println(DRIVE_COLS);
   char when[24] = "unknown";
   if (d.start) { time_t t = d.start; struct tm tm; localtime_r(&t, &tm); strftime(when, sizeof when, "%Y-%m-%d %H:%M", &tm); }
   auto tv = [](int16_t v, char* b) { if (v == -32768) b[0] = 0; else snprintf(b, 8, "%d", v); };
-  char em[8], ea[8], im[8], ia[8];
-  tv(d.ectMax, em); tv(d.ectAvg, ea); tv(d.iatMax, im); tv(d.iatAvg, ia);
-  f.printf("%s,%lu,%lu,%lu,%.2f,%.1f,%.1f,%u,%u,%u,%u,%u,%u,%u,%s,%s,%s,%s,%.2f,%.2f,%.2f,%u,%u,%u,%u,%u,%u,%u,%u\n",
+  char em[8], ea[8], im[8], ia[8], oa[8];
+  tv(d.ectMax, em); tv(d.ectAvg, ea); tv(d.iatMax, im); tv(d.iatAvg, ia); tv(d.oat, oa);
+  f.printf("%s,%lu,%lu,%lu,%.2f,%.1f,%.1f,%u,%u,%u,%u,%u,%u,%u,%s,%s,%s,%s,%.2f,%.2f,%.2f,%u,%u,%u,%u,%u,%u,%u,%u,"
+           "%.3f,%.1f,%s,%u,%u,%u,%u,%u\n",
            when, (unsigned long)d.durS, (unsigned long)d.moveS, (unsigned long)d.idleS, d.dist,
            d.moveS ? d.dist / (d.moveS / 3600.0f) : 0.0f, d.topMph, d.maxRpm,
            d.gearS[0], d.gearS[1], d.gearS[2], d.gearS[3], d.gearS[4], d.shifts, em, ea, im, ia,
            d.gFwd / 1000.0f, d.gBrk / 1000.0f, d.gLat / 1000.0f, d.hardStops, d.pedalMax, d.wotS,
-           d.clAvg, d.clBest, d.clWorst, d.dropAvg, d.heelToe);
+           d.clAvg, d.clBest, d.clWorst, d.dropAvg, d.heelToe,
+           d.mgal / 1000.0f, driveMpg(d), oa, d.corners, d.usMax, d.osMax, d.usN, d.osN);
   f.close();
 }
 
@@ -1876,6 +1964,7 @@ void driveCsv(const DriveSum& d) {
 void driveEnd(uint32_t now, const char* why) {
   if (!dActive) return;
   dActive = false;
+  balSave();                                     // v39: what it learned about the steering on this drive
   DriveSum d = driveSnap(now);
   char msg[96];
   if (d.durS < 30) {
@@ -1899,6 +1988,16 @@ void driveEnd(uint32_t now, const char* why) {
 void driveLoad() {
   size_t n = prefs.getBytesLength("drives");
   if (n && n % sizeof(DriveSum) == 0 && n <= sizeof dHist) { prefs.getBytes("drives", dHist, n); dHistN = n / sizeof(DriveSum); }
+  else if (n && n % 68 == 0 && n <= 68 * DRIVE_HIST) {   // saved before v39: 68 bytes each, no fuel / corners yet
+    uint8_t old[68 * DRIVE_HIST];
+    prefs.getBytes("drives", old, n);
+    dHistN = n / 68;
+    for (int i = 0; i < dHistN; i++) {
+      memset(&dHist[i], 0, sizeof(DriveSum));
+      memcpy(&dHist[i], old + i * 68, 68);
+      dHist[i].oat = -32768;
+    }
+  }
 }
 
 // v30: with the hand brake signal, a drive runs from releasing the hand brake to pulling it again (the car
@@ -1943,24 +2042,27 @@ void driveTick(uint32_t now) {
     dTempT = now;
     if (fresh(P_ECT)) { dEctMax = max(dEctMax, pv[P_ECT]); dEctSum += pv[P_ECT]; dEctN++; }
     if (fresh(P_IAT)) { dIatMax = max(dIatMax, pv[P_IAT]); dIatSum += pv[P_IAT]; dIatN++; }
+    if (oatOk()) { dOatSum += oatF(); dOatN++; }
   }
 }
 
 void driveJson(String& j, const DriveSum& d) {
-  char b[400];
+  char b[520];
   snprintf(b, sizeof b, "{\"t\":%lu,\"d\":%lu,\"m\":%lu,\"i\":%lu,\"mi\":%.2f,\"top\":%.1f,\"rpm\":%u,"
            "\"gs\":[%u,%u,%u,%u,%u],\"sh\":%u,\"em\":%d,\"ea\":%d,\"im\":%d,\"ia\":%d,"
-           "\"gf\":%d,\"gb\":%d,\"gl\":%d,\"hs\":%u,\"pm\":%u,\"wot\":%u,\"ca\":%u,\"cb\":%u,\"cw\":%u,\"dr\":%u,\"ht\":%u}",
+           "\"gf\":%d,\"gb\":%d,\"gl\":%d,\"hs\":%u,\"pm\":%u,\"wot\":%u,\"ca\":%u,\"cb\":%u,\"cw\":%u,\"dr\":%u,\"ht\":%u,"
+           "\"gal\":%.3f,\"mpg\":%.1f,\"oat\":%d,\"cn\":%u,\"us\":%u,\"os\":%u,\"un\":%u,\"on\":%u}",
            (unsigned long)d.start, (unsigned long)d.durS, (unsigned long)d.moveS, (unsigned long)d.idleS, d.dist, d.topMph,
            d.maxRpm, d.gearS[0], d.gearS[1], d.gearS[2], d.gearS[3], d.gearS[4], d.shifts,
            d.ectMax, d.ectAvg, d.iatMax, d.iatAvg, d.gFwd, d.gBrk, d.gLat, d.hardStops, d.pedalMax, d.wotS,
-           d.clAvg, d.clBest, d.clWorst, d.dropAvg, d.heelToe);
+           d.clAvg, d.clBest, d.clWorst, d.dropAvg, d.heelToe,
+           d.mgal / 1000.0f, driveMpg(d), d.oat, d.corners, d.usMax, d.osMax, d.usN, d.osN);
   j += b;
 }
 
 void handleDrives() {                    // current drive (or null) + the last 10 finished, newest first
   String j;
-  j.reserve(4800);
+  j.reserve(6000);
   j += "{\"n\":"; j += String(dCount); j += ",\"cur\":";
   if (dActive) driveJson(j, driveSnap(millis())); else j += "null";
   j += ",\"list\":[";
@@ -2289,7 +2391,8 @@ bool sdMount() {
 const char LOG_COLS[] =
   "ms,rpm,mph,coolant_F,iat_F,adv_deg,tps_pct,load_pct,volts,stft_pct,ltft_pct,gear,lon_g,lat_g,mark,fl_mph,fr_mph,rl_mph,rr_mph,"
   "pedal_pct,gear_pcm,acc_car_lon,acc_car_lat,imu_lon,imu_lat,brake,clutch,steer_deg,steer_raw,yaw_raw,yaw2_raw,"
-  "brkp_20f,brkp_212,map_kpa,tc_on,hand_brake,fuel_raw,fuel_pct,fuel_gal,upshift";
+  "brkp_20f,brkp_212,map_kpa,tc_on,hand_brake,fuel_raw,fuel_pct,fuel_gal,upshift,"
+  "gal_per_h,mpg,drive_mpg,outside_f,balance_pct,torque_raw";      // v39
 
 void openLog() {                         // starts a recording (.rec)
   if (logF || !sdMount()) return;
@@ -2330,7 +2433,7 @@ void closeLog() {
 void logTick(uint32_t now) {
   if (!logF || now - lastLogLine < 1000u / cfg.logHz) return;
   lastLogLine = now;
-  char line[360];
+  char line[440];
   int n = snprintf(line, sizeof line, "%lu", (unsigned long)(now - logStart));
   for (int i = 0; i < P_LOGN; i++) {
     if (fresh(i)) n += snprintf(line + n, sizeof line - n, ",%.*f", PID_DEC[i], pv[i]);
@@ -2365,6 +2468,12 @@ void logTick(uint32_t now) {
   col(fuelOk(), ",%.1f", fuelGal(fuelRaw) * 100 / TANK_GAL);   // % of the tank
   col(fuelOk(), ",%.2f", fuelGal(fuelRaw)); // gallons
   col(true, ",%.0f", upRemind ? 1 : 0);      // v36: upshift reminder on
+  col(gphNow >= 0, ",%.2f", gphNow);         // v39: fuel use, mpg now, mpg this drive
+  col(mpgNow >= 0, ",%.1f", mpgNow);
+  col(dMpgNow() >= 0, ",%.1f", dMpgNow());
+  col(oatOk(), ",%.1f", oatF());             // outside temperature (0x430 b2-3)
+  col(balPct != -128, ",%.0f", balPct);      // + understeer, - oversteer, blank = straight
+  col(ok(tqT), ",%.0f", tqRaw);              // engine torque, raw (0x200 b4-5 - 10000)
   recText(0x10, line, n);
 }
 
@@ -2381,6 +2490,128 @@ void exitRun() {
   Serial.println("Engine off");
 }
 
+// ===================== understeer / oversteer (v39) =====================
+// The steering wheel says how much turn the driver asks for, the yaw sensor how much the car really turns.
+// With grip to spare the two go together:   wheel deg = yaw deg/s x (a / v + b x v),  v in m/s
+//   a = steering ratio x wheelbase (all that counts in slow turns), b = the understeer built into the car.
+// Turning less than asked = understeer (front tires sliding, the car runs wide). More than asked = oversteer
+// (the rear stepping out). balPct is the difference in % of the larger of the two.
+// Starting values: 14:1 x 2.489 m = 35, and b = 0.080 from two highway recordings (both gave the same b, ~3 deg/g).
+// The car answers the wheel 0.1-0.3 s late, more at speed. So the yaw is compared with everything the wheel asked for
+// in the last 0.3 s, and only the part outside that range counts: quick hands or a lane change don't look like a slide.
+// The box then learns a and b from gentle curves (under 0.3 g, steady wheel, no brakes) and keeps them.
+// Speed comes from the rear wheels, which only roll, so front wheelspin can't fool it (hand brake up: 0x201).
+const float BAL_A0 = 35.0f, BAL_B0 = 0.080f;
+const float BAL_MIN_G = 0.15f, BAL_MIN_MPH = 10;   // less than this (asked for or real) counts as straight
+const float BAL_LIMIT = 25;                        // % to call it understeer / oversteer, for 0.3 s / 0.25 s
+float yawZero = 32530, balOfs = 0;                 // yaw at a standstill, wheel angle driving straight
+
+void balReset() {                                  // defaults, weighted like 20 s of curves at 16 and 67 mph
+  balFit.ver = 1;
+  balFit.s11 = balFit.s12 = balFit.s22 = balFit.r1 = balFit.r2 = balFit.secs = 0;
+  for (float v : {7.0f, 30.0f}) balLearn(v, 1, 10);
+  balFit.secs = 0;
+}
+// share of geometry (u1) and built-in understeer (u2) in the wheel angle at this speed; z = angle used / default angle
+void balLearn(float v, float z, float w) {
+  float g = BAL_A0 / v, u = BAL_B0 * v, u1 = g / (g + u), u2 = u / (g + u);
+  balFit.s11 += w * u1 * u1; balFit.s12 += w * u1 * u2; balFit.s22 += w * u2 * u2;
+  balFit.r1 += w * u1 * z; balFit.r2 += w * u2 * z; balFit.secs += w;
+  if (balFit.s11 + 2 * balFit.s12 + balFit.s22 > 600) {     // keep about the newest 10 min: tires and roads change
+    balFit.s11 /= 2; balFit.s12 /= 2; balFit.s22 /= 2; balFit.r1 /= 2; balFit.r2 /= 2;
+  }
+}
+void balSolve() {
+  float det = balFit.s11 * balFit.s22 - balFit.s12 * balFit.s12;
+  if (det < 0.01f) return;
+  balA = BAL_A0 * constrain((balFit.r1 * balFit.s22 - balFit.r2 * balFit.s12) / det, 0.75f, 1.35f);
+  balB = BAL_B0 * constrain((balFit.r2 * balFit.s11 - balFit.r1 * balFit.s12) / det, 0.4f, 2.0f);
+}
+void balLoad() {
+  if (prefs.getBytesLength("balfit") == sizeof balFit) prefs.getBytes("balfit", &balFit, sizeof balFit);
+  if (balFit.ver != 1) balReset();
+  balSolve();
+}
+void balSave() {
+  static float saved = -1;
+  if (balFit.secs - saved < 5 && saved >= 0) return;        // nothing much new
+  saved = balFit.secs;
+  prefs.putBytes("balfit", &balFit, sizeof balFit);
+}
+
+void balTick(uint32_t now) {
+  static uint32_t last = 0, stopT = 0, cT = 0, cOnT = 0;
+  static float s1 = 0, s2 = 0, y1 = 0, y2 = 0, bs = 0, usMs = 0, osMs = 0, cPk = 0, cUs = 0, cOs = 0, cMph = 0, cYaw = 0;
+  static bool cOn = false, was = false;
+  const int NA = 7;
+  static float asked[NA], sl = 0;                           // what the wheel asked for, newest 0.3 s
+  uint32_t dtm = now - last;
+  if (dtm < 50) return;                                     // 20 Hz
+  last = now;
+  float dt = min(dtm, (uint32_t)200) / 1000.0f;
+  if (cfg.demo) return;                                     // demoTick fakes these
+  auto lp = [&](float& f, float x, float tau) { f += (x - f) * min(1.0f, dt / (tau + dt)); };
+  bool ok = steerT && now - steerT < 300 && yaw2T && now - yaw2T < 300 && fresh(P_SPD, 500);
+  bool rear = whlT && now - whlT < 300 && !hbOn();
+  float mph = !ok ? 0 : rear ? (whl[2] + whl[3]) / 2 : pv[P_SPD];
+  if (!ok || mph < 1) {
+    balPct = -128; balState = 0; cOn = was = false;
+    if (ok && mph < 0.1f && pv[P_SPD] < 0.1f) {             // standing still: the yaw sensor's zero
+      if (!stopT) stopT = now;
+      else if (now - stopT > 1000) lp(yawZero, yaw2Raw, 1);
+    } else stopT = 0;
+    return;
+  }
+  stopT = 0;
+  float v = mph * 0.44704f, k = balA / v + balB * v;
+  float st = steerDeg - balOfs, yw = (yaw2Raw - yawZero) * 0.01f, s0 = s2;
+  if (!was) { s1 = s2 = sl = st; y1 = y2 = yw; bs = 0; was = true; s0 = st; for (float& a : asked) a = st / k; }
+  lp(s1, st, 0.12f); lp(s2, s1, 0.06f);                     // delayed like the car's answer
+  lp(y1, yw, 0.02f); lp(y2, y1, 0.06f);
+  float ask = s2 / k, toG = v * (float)DEG_TO_RAD / 9.81f;  // deg/s asked for
+  float gAsk = fabsf(ask) * toG, gIs = fabsf(y2) * toG;
+  bool on = mph >= BAL_MIN_MPH && max(gAsk, gIs) >= BAL_MIN_G;
+  lp(sl, st, 0.03f);
+  for (int i = NA - 1; i > 0; i--) asked[i] = asked[i - 1];
+  asked[0] = sl / k;
+  if (on) {
+    float dir = (gIs >= gAsk ? y2 : ask) >= 0 ? 1 : -1, lo = 1e9f, hi = -1e9f, yd = dir * y2;
+    for (float a : asked) { lo = min(lo, dir * a); hi = max(hi, dir * a); }
+    float off = yd < lo ? lo - yd : yd > hi ? hi - yd : 0;  // + turns less than asked, - turns more
+    lp(bs, constrain(off / max(fabsf(ask), fabsf(y2)) * 100, -100.0f, 100.0f), 0.1f);
+    usMs = bs >= BAL_LIMIT ? usMs + dtm : 0; osMs = bs <= -BAL_LIMIT ? osMs + dtm : 0;
+    balPct = (int8_t)lroundf(bs);
+    balState = usMs >= 300 ? 1 : osMs >= 250 ? 2 : 0;
+    if (!cOn) { cOn = true; cOnT = now; cPk = cUs = cOs = cYaw = 0; cMph = mph; }
+    cT = now; cYaw += y2 * dt;
+    cPk = max(cPk, gOk() ? min(fabsf(latG), 1.5f) : gIs);
+    if (balState == 1) cUs = max(cUs, bs);
+    if (balState == 2) cOs = max(cOs, -bs);
+  } else { bs = usMs = osMs = 0; balPct = -128; balState = 0; }
+  if (cOn && now - cT > 600) {                              // corner over
+    cOn = false;
+    if (cT - cOnT >= 500 && (cPk >= 0.2f || cUs || cOs)) {
+      crnN++; crnG = cPk; crnMph = (uint8_t)min(255.0f, cMph); crnDir = cYaw >= 0 ? 1 : -1;
+      crnUs = (uint8_t)lroundf(cUs); crnOs = (uint8_t)lroundf(cOs);
+      driveCorner(crnUs, crnOs);
+      char ev[96];
+      snprintf(ev, sizeof ev, "Corner %s: %.2f g, %u mph in, understeer %u%%, oversteer %u%%", crnDir > 0 ? "left" : "right", crnG, crnMph, crnUs, crnOs);
+      recText(0x12, ev, strlen(ev));
+    }
+  }
+  // learning: gentle, steady curves only, and nothing far from what it already knows (that would be a slide)
+  float rate = fabsf(s2 - s0) / dt;
+  if (mph >= 8 && fabsf(y2) >= 2 && gIs < 0.3f && gAsk < 0.4f && rate < 40 && !brakeOn() && !hbOn()) {
+    float z = s2 / (y2 * (BAL_A0 / v + BAL_B0 * v)), fit = s2 / (y2 * k);
+    if (fabsf(fit - 1) < (balFit.secs < 60 ? 0.4f : 0.2f)) {
+      balLearn(v, z, dt);
+      static uint8_t n = 0;
+      if (++n >= 20) { n = 0; balSolve(); }
+    }
+  }
+  if (v > 15 && fabsf(y2) < 0.7f && fabsf(s2) < 6) lp(balOfs, constrain(steerDeg - y2 * k, -5.0f, 5.0f), 20);   // wheel angle straight ahead
+}
+
 // ===================== fuel tank mpg and range (v32) =====================
 // The fuel byte moves ~0.06 gal (~2 miles) per count, useless for one drive but fine over a tank: miles since the
 // last fill-up / gallons used since. A rise of FUEL_FILL_RISE counts from the lowest level since starts a new tank
@@ -2393,12 +2624,40 @@ float tankRange() {                                       // miles to empty, -1 
   float m = tankMpg() > 0 ? tankMpg() : tank.lastMpg;
   return (fuelOk() && m > 0) ? fuelGal(fuelRaw) * m : -1;
 }
-void tankSave() { prefs.putBytes("tank", &tank, sizeof tank); tankSavedMi = tank.miles; }
+void tankSave() { prefs.putBytes("tank", &tank, sizeof tank); prefs.putBytes("econ", &econ, sizeof econ); tankSavedMi = tank.miles; }
 void tankLoad() {
   if (prefs.getBytesLength("tank") == sizeof tank) prefs.getBytes("tank", &tank, sizeof tank);
+  if (prefs.getBytesLength("econ") == sizeof econ) prefs.getBytes("econ", &econ, sizeof econ);
+  if (econ.ver != 1) econ = {1, 0, {0, 0}, 0, 0, 0, 0, 0};
   tankSavedMi = tank.miles;
 }
+// v39: live fuel use is worked out from the engine (fuelGph), which can be off by a good 10-20 %. The fuel gauge is slow
+// but right over gallons, so the two are compared per tank: kFuel() = gauge gallons / worked-out gallons. Past tanks
+// count with their newest ~15 gal, this tank joins in once the gauge has moved 1.5 gal, and 3 gal of "no change" keep
+// the first tank from jumping around. A tank whose miles don't match the odometer (box unplugged for a while) is left out.
+float econUsed() { return econ.startRaw > tank.lowRaw ? (econ.startRaw - tank.lowRaw) * FUEL_GAL_PER : 0; }
+bool  econGood(float minGal) {
+  float u = econUsed();
+  if (u < minGal || econ.est < 0.5f * u || econ.est > 2 * u) return false;
+  if (!econ.odo || odoKm < econ.odo + 16) return true;     // no odometer, or under 10 mi
+  float r = econ.mi / ((odoKm - econ.odo) * 0.621371f);
+  return r > 0.92f && r < 1.08f;
+}
+float kFuel() {
+  float u = 3 + econ.used, c = 3 + econ.calc;
+  if (econGood(1.5f)) { u += econUsed(); c += econ.est; }
+  return constrain(u / c, 0.6f, 1.6f);
+}
+float econLearned() { return econ.used + (econGood(1.5f) ? econUsed() : 0); }   // gallons it's matched against
+void econNewTank(uint8_t raw) {
+  if (econGood(3)) {
+    econ.used += econUsed(); econ.calc += econ.est;
+    if (econ.used > 15) { float f = 15 / econ.used; econ.used *= f; econ.calc *= f; }
+  }
+  econ.startRaw = raw; econ.est = econ.mi = 0; econ.odo = odoT ? odoKm : 0;
+}
 void tankFill(const char* why) {                          // a new tank starts at the current level
+  econNewTank(fuelRaw);
   float m = tankMpg();
   if (m > 0) tank.lastMpg = m;
   tank.startRaw = tank.lowRaw = fuelRaw; tank.miles = 0;
@@ -2419,11 +2678,49 @@ void tankTick(uint32_t now) {
   if (fuelOk() && fuelRaw >= 8 && now - fuelSince >= 2000) {   // 2 s of steady readings first (key-on settling)
     if (!tank.startRaw) tankFill("first reading");
     else if (fuelRaw >= tank.lowRaw + FUEL_FILL_RISE) tankFill("level rose");
-    else if (fuelRaw > tank.startRaw && tank.miles < 1.0f) { tank.startRaw = tank.lowRaw = fuelRaw; tankSave(); }   // still settling after a fill
+    else if (fuelRaw > tank.startRaw && tank.miles < 1.0f) { tank.startRaw = tank.lowRaw = econ.startRaw = fuelRaw; tankSave(); }   // still settling after a fill
     else if (fuelRaw < tank.lowRaw) { tank.lowRaw = fuelRaw; tankSave(); }
   }
+  if (tank.startRaw && !econ.startRaw) econNewTank(tank.lowRaw);   // first run of v39, mid-tank
+  if (econ.startRaw && !econ.odo && odoT && econ.mi < 0.5f) econ.odo = odoKm;
   if (tank.miles - tankSavedMi >= 1.0f) tankSave();      // flash write once a mile at most
 }
+
+// ===================== live fuel use and mpg (v39) =====================
+// Air into the engine from manifold pressure, rpm and intake temperature (1.596 L; it has no airflow meter), then
+// fuel at 14.1:1 (E10), a little richer at full throttle. Filling: 66 % of the pressure's worth at part throttle (the
+// variable cams hold the valves open late), 92 % at full throttle, from the Dec 3 and Dec 11 recordings against engine torque.
+// Coasting in gear the engine cuts the fuel: torque reads -14 then, against about 0 at idle.
+// Before any matching it gives 32 mpg at a steady 73 mph (Dec 11) and 0.20 gal/h at idle.
+bool  oatOk() { return oatT && millis() - oatT < 5000; }
+float oatF()  { return (oatRaw * 0.25f - 60) * 1.8f + 32; }
+float fuelGph(uint32_t now) {
+  if (tqT && now - tqT < 500 && tqRaw <= -11 && pv[P_RPM] > 1000) return 0;      // fuel cut
+  float t = (fresh(P_IAT, 10000) ? (pv[P_IAT] - 32) / 1.8f : 15) + 273.15f;
+  float ve = 0.66f + 0.26f * constrain((mapKpa - 80) / 14, 0.0f, 1.0f);
+  float air = mapKpa * 1.596f * pv[P_RPM] / 120 / (287.05f * t) * ve * 1000;     // g/s
+  bool full = mapKpa > 94 && pedalT && now - pedalT < 500 && pedalRaw >= 160;
+  return air / (full ? 12.8f : 14.1f) * 3600 / 2820;                             // 2,820 g per gallon
+}
+void econTick(uint32_t now) {
+  static uint32_t last = 0;
+  static float gphS = 0, mphS = 0;
+  uint32_t dt = now - last;
+  if (dt < 100) return;                                   // 10 Hz
+  last = now;
+  if (cfg.demo) return;
+  if (dt > 500) dt = 500;
+  bool run = fresh(P_RPM, 1000) && pv[P_RPM] >= ENGINE_ON_RPM && mapT && now - mapT < 500;
+  if (!run) { gphNow = mpgNow = -1; gphS = mphS = 0; return; }
+  float g = fuelGph(now), mph = fresh(P_SPD, 1000) ? pv[P_SPD] : 0, used = g * dt / 3600000.0f;
+  econ.est += used; econ.mi += mph * dt / 3600000.0f;
+  if (dActive) dGal += used;
+  float a = dt / (1500.0f + dt);                          // 1.5 s smoothing, both the same
+  gphS += (g - gphS) * a; mphS += (mph - mphS) * a;
+  gphNow = gphS * kFuel();
+  mpgNow = mph < 3 ? -1 : gphNow < 0.02f ? 99.9f : min(99.9f, mphS / gphNow);
+}
+float dMpgNow() { float g = dGal * kFuel(); return dActive && dDist >= 0.3f && g > 0.005f ? min(99.9f, dDist / g) : -1; }   // this drive
 
 void handleTank() {                       // /tank?fill=1 = "I just filled up"; /tank alone = status
   if (hasA("fill")) {
@@ -2443,6 +2740,7 @@ void goSleep(bool peek) {
                       : "Bus quiet: deep sleep until CAN traffic");
   driveEnd(millis(), "the box going to sleep");
   tankSave();
+  balSave();
   closeLog();
   strip.clear(); ledShow();
   delay(2);
@@ -2576,6 +2874,10 @@ void demoTick(uint32_t now) {
   demoSet(P_LTFT, 1.6f, now);
   demoSet(P_MON, 0x81, now);                 // light on, one code
   milOn = true; dtcCnt = 1;
+  gphNow = phase == 0 ? 0.2f : phase == 1 ? rpm / 1100 : phase == 2 ? 1.9f : 0;      // v39: made-up mpg and balance
+  mpgNow = mph < 3 ? -1 : gphNow < 0.02f ? 99.9f : min(99.9f, mph / gphNow);
+  balPct = phase == 2 ? (int8_t)lroundf(38 * sinf(now / 600.0f)) : -128;
+  balState = balPct >= 25 ? 1 : balPct != -128 && balPct <= -25 ? 2 : 0;
 }
 
 // ===================== Bluetooth: sending =====================
@@ -2669,7 +2971,7 @@ void bleSendSome() {
 
 // live packet, little-endian. int16 fields: 0x8000 = no value.
 void blePutLive(uint32_t now) {
-  uint8_t b[72];
+  uint8_t b[96];
   int n = 0;
   auto i16 = [&](float v, float scale, bool ok) {
     int32_t x = ok ? (int32_t)lroundf(v * scale) : -32768;
@@ -2710,7 +3012,12 @@ void blePutLive(uint32_t now) {
   float gal = cfg.demo ? 7.3f : fuelGal(fuelRaw);
   i16(gal, 100, fo);
   b[n++] = fo ? (uint8_t)(lroundf(gal * 100 / TANK_GAL) | (!cfg.demo && fuelRaw <= FUEL_LOW_RAW ? 0x80 : 0)) : 0xFF;
-  b[n++] = upRemind ? 1 : 0;   // v36, byte 67: bit 0 upshift reminder (packet is 68 bytes)
+  b[n++] = (upRemind ? 1 : 0) | (balState << 1);   // byte 67: bit 0 upshift reminder (v36), bits 1-2 balance (v39: 1 understeer, 2 oversteer)
+  // v39, bytes 68-76 (packet is 77 bytes): gal/h x100, mpg now x10, mpg this drive x10, outside F x10, balance %
+  i16(gphNow, 100, gphNow >= 0);     i16(mpgNow, 10, mpgNow >= 0);
+  float dm = cfg.demo ? 31.4f : dMpgNow();
+  i16(dm, 10, dm >= 0);              i16(cfg.demo ? 41 : oatF(), 10, oatOk() || cfg.demo);
+  b[n++] = (uint8_t)balPct;          // int8, -128 = not cornering
   bleQueue(1, b, n, true);
 }
 
@@ -2732,14 +3039,17 @@ void bleTick(uint32_t now) {
     }
     if (now - tInfo >= 1000) {
       tInfo = now;
-      char j[360];
+      char j[560];
       int n = snprintf(j, sizeof j,
         "{\"log\":\"%s\",\"mode\":\"Bluetooth\",\"ssid\":\"%s\",\"ip\":\"192.168.4.1\",\"host\":\"%s.local\",\"cli\":0,"
-        "\"fw\":\"%s\",\"mtu\":%u,\"files\":1,\"bt\":[%lu,%lu,%lu,%lu],\"tank\":[%.1f,%.2f,%.1f,%.1f,%.0f]}",
+        "\"fw\":\"%s\",\"mtu\":%u,\"files\":1,\"bt\":[%lu,%lu,%lu,%lu],\"tank\":[%.1f,%.2f,%.1f,%.1f,%.0f],"
+        "\"econ\":[%.2f,%.1f],\"bal\":[%.0f,%u,%d,%.2f,%u,%u,%u]}",
         logName[0] ? logName + 1 : "", AP_SSID, HOSTNAME, FW_VERSION, (unsigned)bleMtu,
         (unsigned long)bleBusyN, (unsigned long)bleDropN, (unsigned long)bleBigBytes, (unsigned long)bleBigMs,
-        tank.miles, tankUsed(), tankMpg(), tank.lastMpg, tankRange());   // v32 tank: mi, gal used, mpg, last tank mpg, range
-      bleQueue(4, (const uint8_t*)j, n, true);
+        tank.miles, tankUsed(), tankMpg(), tank.lastMpg, tankRange(),    // v32 tank: mi, gal used, mpg, last tank mpg, range
+        kFuel(), econLearned(),                                          // v39: live mpg correction, gallons it's matched against
+        balFit.secs, crnN, crnDir, crnG, crnMph, crnUs, crnOs);          // seconds learned; last corner: count, 1 left, g, mph, %, %
+      bleQueue(4, (const uint8_t*)j, min(n, (int)sizeof j - 1), true);
     }
   }
   dlTick();
@@ -2914,6 +3224,7 @@ void handleSave() {
   cfg.demo = argInt("demo", 0, 1, cfg.demo);
   if (wasDemo && !cfg.demo) {                    // back to the real car
     timersReset();                               // v38: Demo's 0-60 isn't a real best
+    gphNow = mpgNow = -1; balPct = -128; balState = 0;
     if (canListen != !cfg.canTx) {               // v38: Transmit was changed while Demo was on
       canStop(); canUp = canStart(!cfg.canTx); canMsg[0] = 0;
     }
@@ -3287,6 +3598,7 @@ void setup() {
   loadMods();
   driveLoad();
   tankLoad();
+  balLoad();
 
   // Radio first, before CAN and SD take their memory: Bluetooth normally, the hotspot in Files mode.
   // If Bluetooth can't start (or crashed starting last boot), fall back to Files mode so the box can
@@ -3373,6 +3685,8 @@ void loop() {
   shiftTick(now);
   driveTick(now);
   tankTick(now);
+  econTick(now);
+  balTick(now);
   upTick(now);
   timerTick(now);
   dimTick(now);

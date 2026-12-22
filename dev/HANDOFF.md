@@ -1,14 +1,14 @@
 # ESP-OBD — developer handoff (read this first in a new chat)
 
 Everything a new chat needs to keep building ESP-OBD exactly like the previous one. Kept current
-with every revision. Last updated: 2026-12-22, firmware v38, page v28.
+with every revision. Last updated: 2026-12-22, firmware v39, page v29.
 
 ## Current versions
 | Piece | Version | Where |
 |---|---|---|
-| Firmware | v38, `FW_VERSION "2026-12-22 v38"`, `CFG_VER 11` | project doc `ESP-OBD_v38.ino` |
+| Firmware | v39, `FW_VERSION "2026-12-22 v39"`, `CFG_VER 11` | project doc `ESP-OBD_v39.ino` |
 | WiFi files page | webpage.h v12 | project doc `webpage.h` |
-| Phone gauge page | v28, `PAGE_VER '2026-12-22 v28'`, sw.js `CACHE 'esp-obd-v14'` | GitHub `veedeess/esp-obd` (GitHub Pages) |
+| Phone gauge page | v29, `PAGE_VER '2026-12-22 v29'`, sw.js `CACHE 'esp-obd-v15'` | GitHub `veedeess/esp-obd` (GitHub Pages) |
 | Dev kit | this doc + the repo's `dev/devkit/` | repo only since Dec 4 (the project's old `devkit/*` copies are no longer updated) |
 | Preview artifact | page + fake box | the user's published artifact titled "ESP-OBD" (find it with list_artifacts; republish to it, only when the user asks) |
 
@@ -95,7 +95,7 @@ I2C GPIO6/7 (mounted on a sloped panel, auto-leveled); SD SPI CS3 MOSI20 SCK8 MI
 status LED GPIO2 active-LOW. 12 V from DLC pin 16 via buck feeds board + strip (strip is always powered:
 parasitic draw is a known limit; the user's answer is the future C5 board). UltraGauge shares the bus on a splitter.
 
-## Firmware architecture (v38)
+## Firmware architecture (v39)
 - **Two boot modes** (BLE + WiFi don't fit in the C3's RAM together): Bluetooth mode (normal, ~80 KB free) and
   Files mode (hotspot ESP-OBD + web server + ArduinoOTA, BLE off, ~77 KB free). Switch via BLE route `/files`
   (RTC_NOINIT `bootMark`, software restart, phone clock kept). Back to BT when the phone leaves the WiFi (20 s),
@@ -155,6 +155,23 @@ parasitic draw is a known limit; the user's answer is the future C5 board). Ultr
   band and the next gear's dot skip drawing on the off half of each blink (`cfg.upHz` flashes/s, shared clock); that
   dot shows even with dots off. Live byte 67 bit 0, CSV `upshift`. Defaults on, 2200 rpm, 20 s, 5-30 %, 5 mph, 2 Hz.
   `/save` keeps `upPedal` at least 5 above `upPedalMin`. Not in Demo.
+- **Live mpg (v39)**: `econTick()` 10 Hz. `fuelGph()`: air from MAP x rpm / IAT (1.596 L), filling 66 % at part throttle
+  rising to 92 % from 80 to 94 kPa, fuel at 14.1:1 (12.8 at full throttle), 2,820 g/gal; 0 when torque (0x200) reads
+  <= -11 over 1,000 rpm (fuel cut while coasting). Replay: 32 mpg at 73 mph (Dec 11), 38 at 64 mph (Dec 3), idle
+  0.20 gal/h. `kFuel()` corrects it against the fuel gauge (`struct Econ`, NVS "econ"): gauge gallons / worked-out
+  gallons over past tanks (newest ~15 gal) plus this tank once 1.5 gal are used, with 3 gal of "no change" as a start.
+  A tank is skipped when its miles don't match the odometer within 8 % (box unplugged) or the ratio is outside 0.5-2.
+  `mpgNow` 1.5 s smoothing, 99.9 max, none under 3 mph. Per drive: `dGal` x `kFuel()`, shown from 0.3 mi.
+- **Outside temperature (v39)**: `oatF()` from 0x430 b2-3, low 10 bits, raw / 4 - 60 C. Same number the cluster has.
+- **Understeer / oversteer (v39)**: `balTick()` 20 Hz. Yaw the wheel asks for = wheel deg / (a / v + b x v), against the
+  yaw sensor (0x091 b4-5, 0.01 deg/s, zeroed at each standstill). a = 35 (14:1 x 2.489 m), b = 0.080 (both highway
+  recordings gave the same b) are the starting values; `balLearn()` fits both in gentle curves (< 0.3 g, steady wheel, no
+  brakes, within 20-40 % of what it knows) and saves them (`struct BalFit`, NVS "balfit"). The yaw is compared with the
+  range asked for in the last 0.3 s, so the car's normal delay never counts. `balPct` + = understeer, - = oversteer,
+  -128 = under 10 mph or 0.15 g. `balState` after 25 % for 0.3 s / 0.25 s. Speed = rear wheels. Each corner over 0.2 g
+  goes in the drive totals and as a note in the recording ("Corner left: 0.46 g, 38 mph in, understeer 28%, ...").
+- **DriveSum** grew from 68 to 80 bytes in v39 (fuel, outside temperature, corners); `driveLoad()` converts older saves.
+  drives.csv got 8 more columns; `driveCsvUpgrade()` rewrites an older file's first line once and keeps its rows.
 - **Freshness**: `fresh(i)` with no age = 2 s (`FRESH_MS`), except volts = 8 s (`FRESH_VOLT_MS`, v25). Used by
   the live packet and the CSV rows, so both follow it. Explicit ages (`fresh(i, 500)` etc.) are unchanged.
 - **Settings**: `struct Config` saved as bytes in NVS. Append new fields at the end, and **for every new field bump
@@ -175,7 +192,7 @@ Requests written to BLE_RX: `"<id> <path>?<query>"`. Routes (also served over Wi
 `/canids?sum=1` (v38) leaves the ID list out (0.2 KB instead of ~2.6 KB): only the bus health.
 WiFi-only: `/ /status /bt /fw /dl`.
 
-Live packet (little-endian, int16 0x8000 = no value), 68 bytes:
+Live packet (little-endian, int16 0x8000 = no value), 77 bytes:
 - bytes 0-51, 26 int16 (value x scale): rpm 1, mph 10, ect 1, iat 1, adv 10, tps 1, load 1, volt 100, stft 10,
   ltft 10, lon_g 1000, lat_g 1000, t30 100, t60 100, best60 100, t8 100, trap8 1, r35 100, r57 100, b60ft 1,
   b60s 100, sun 10, dim 100, log_s 1, fps 1, bus_err 1
@@ -186,8 +203,11 @@ Live packet (little-endian, int16 0x8000 = no value), 68 bytes:
 - 63 traction control (v27): bits 0-1 TC (0 unknown, 1 off, 2 on), bits 2-3 request (1 sending, 2 confirmed,
   3 not accepted), bits 4-7 finished-request count (page toasts each result once)
 - 64-65 fuel gallons x100 (v32, int16), 66 fuel % (0-100) + 0x80 when low, 0xFF = no reading
-- 67 bit 0 upshift reminder (v36; packet is 68 bytes)
-Info JSON (kind 4) also has `tank:[miles, gal used, mpg (0 = not yet), last tank mpg, range mi (-1 = unknown)]` (v32).
+- 67 bit 0 upshift reminder (v36), bits 1-2 balance state (v39: 1 understeer, 2 oversteer)
+- v39: 68-69 gal/h x100, 70-71 mpg now x10, 72-73 mpg this drive x10, 74-75 outside F x10, 76 balance % (int8, -128 = none)
+Info JSON (kind 4) also has `tank:[miles, gal used, mpg (0 = not yet), last tank mpg, range mi (-1 = unknown)]` (v32),
+`econ:[mpg correction, gallons it's matched against]` and `bal:[seconds learned, corner count, 1 left / -1 right, g, mph
+going in, understeer %, oversteer %]` (v39).
 
 ## .rec recording format
 `"ESPOBDR1"`, u32 header length, header text (key=value: format, fw, start_unix, tz_offset_min, can_mode, log_hz,
@@ -196,13 +216,13 @@ time_unit_us=10, columns=..., settings=<cfg JSON>), then records `[type u8][t u3
 0x10 decoded CSV row `[len u16][text]`, 0x11 mark `[n u16]`, 0x12 note `[len u16][text]`, 0x13 clock `[unix u32][us u32]`.
 CSV columns (v24): `ms,rpm,mph,coolant_F,iat_F,adv_deg,tps_pct,load_pct,volts,stft_pct,ltft_pct,gear,lon_g,lat_g,
 mark,fl_mph,fr_mph,rl_mph,rr_mph,pedal_pct,gear_pcm,acc_car_lon,acc_car_lat,imu_lon,imu_lat,brake,clutch,
-steer_deg,steer_raw,yaw_raw,yaw2_raw,brkp_20f,brkp_212,map_kpa,tc_on,hand_brake,fuel_raw,fuel_pct,fuel_gal,upshift` (tc_on v27,
-hand_brake v30, fuel v32, upshift v36). New columns go at the end.
+steer_deg,steer_raw,yaw_raw,yaw2_raw,brkp_20f,brkp_212,map_kpa,tc_on,hand_brake,fuel_raw,fuel_pct,fuel_gal,upshift,
+gal_per_h,mpg,drive_mpg,outside_f,balance_pct,torque_raw` (tc_on v27, hand_brake v30, fuel v32, upshift v36, last six v39). New columns go at the end.
 Before v38 a few frames queued just before Record have a time that wrapped to ~42,949 s: `recparse.py` turns those
 into small negative times. v38 leaves them out. Volts have two decimals since v38.
 
 ## Phone page notes
-- Gauges canvas: 320 x 360 virtual px, uppercase 5x7 font only (digits, A-Z, `- . % / °`). Row 4: MAP (kPa +
+- Gauges canvas: 320 x 420 virtual px, uppercase 5x7 font only (digits, A-Z, `- . % / °`). Row 4: MAP (kPa +
   vacuum inHg vs outside pressure learned at key-on engine-off, stored in localStorage) and BRAKE pressure tile.
 - Gauge looks (v19, page only, localStorage `espobd.theme`): `lcd` = the 8-bit panel above (#lcd, 20 Hz
   interval); `analog` and `vfd` draw on #tcv (360 x 580 virtual px) from a requestAnimationFrame loop (`tFrame`).
@@ -225,6 +245,10 @@ into small negative times. v38 leaves them out. Volts have two decimals since v3
 - Upshift reminder (v26): UPSHIFT blinks (same rate as the strip, `upBlinkOn()`) as an amber tag in the 8-bit RPM
   box (takes turns with TC OFF), in the Analog tach's SHIFT lamp, and as a Retro VFD telltale (16, 90). Settings in
   Setup > Gauge look & shift light > Upshift reminder. Test: `devkit/upshift.js`.
+- MPG / outside / balance (v29): 8-bit row 6 (MPG with DRIVE or IDLE GAL/H top right, OUTSIDE); Analog and Retro VFD have
+  a trip strip along the bottom (`TRIP`, `tripVals()`; both canvases are 360 x 622 now). G-meter tab: BALANCE box
+  (`drawBal`, word stays 3 s via `balHold`) and "Last corner" text (`cornerShow()`). Live fields `balp`/`balSt`; the info
+  array is `D.bal`. Test: `devkit/trip.js`; hooks `FAKEBOX.bal/.oat/.dmpg/.gph/.balI/.econ`.
 - Strip button in the header shows only while connected (no room next to Connect).
 - Layout (v21, user's design): status line on its own full-width row under the header buttons (never clipped).
   Tabs: Gauges | G-meter | Drives | Setup. Setup groups, in the user's order: Recording, Files & firmware,
@@ -248,6 +272,12 @@ into small negative times. v38 leaves them out. Volts have two decimals since v3
   firmware: live packet, `/cfg` keys, strip drawing.
 
 ## Decision log (why things are the way they are)
+- Live mpg, outside temperature, understeer/oversteer (v39, user's pick from the Dec 22 list). No setting for any of them.
+  The first outside-temperature guess (0x433 b1-2 / 128 - 50) was wrong: it gave 33 F on Dec 3, when airports had 54-57 F.
+  raw / 4 - 60 C gives 58.1 / 56.8 / 34.2 F for the three recordings (airports 54-57, 54-57, 30). 0x430 b2-3 is used, not
+  the raw sensor in 0x433, because that one climbs while parked with a hot engine (62 F at the 57 F stop).
+  Balance was tested with the firmware code in a simulated car (no recording has real cornering in it): 0 false calls in
+  1,000 random dry corners up to 0.55 g, snow push and rear slide caught. Not confirmed in the car yet.
 - Audit (v38 / page v28, Dec 22, user asked for a full one). Found and fixed: settings padding (above); a cut-off
   firmware upload left `otaActive` on, so the box froze (no CAN, no strip) and never slept until a power cycle
   (`handleFwDone` isn't called after an abort in core 3.3.12); a 68-byte message copied into 64 bytes on "Read codes"
@@ -303,24 +333,23 @@ into small negative times. v38 leaves them out. Volts have two decimals since v3
 ## Feature ideas from data the box already sees (planned Dec 22, not built: the user picks)
 Numbers are from the Dec 3 and Dec 11 recordings.
 - Night brightness from the headlamp switch: 0x433 b7 bit 0 (confirmed). No phone clock or location needed.
-- mpg now and per drive: speed-density from MAP, rpm and IAT (0x364, 0x201, 0x424), corrected by each tank's real
-  fuel use (`Tank`). First estimate 26.7 mpg at a steady 73 mph with VE 0.85. No fuel signal is fine enough by itself.
-- Engine torque / power gauge: 0x200 b4-5, offset 10000. -14 coasting, ~0 idle, 28 at 73 mph cruise, 111 at full
-  throttle in 5th. Cruise to full throttle: the car's acceleration needs ~90 Nm more (1,280 kg), the signal gives 83,
-  so probably Nm. b0-1 is the same but lower at full throttle (87-89). Confirm with a full pull in 2nd or 3rd.
+- Engine torque / power gauge: 0x200 b4-5, offset 10000. -14 coasting, ~0 idle, 43 at 73 mph, 111 at full throttle in 5th.
+  More likely lb-ft than Nm (corrected Dec 22): 43 lb-ft is the ~20 kW the car needs at 73 mph, and 111 is right at the
+  engine's rated 112 lb-ft. Logged as torque_raw since v39. Confirm with a full pull in 2nd or 3rd.
+- Volts without Transmit: 0x428 b1 / 10 follows PID 42 within 0.1 V in all three recordings (14.3-14.5 V only so far).
+- Odometer: 0x4F2 b0-2, km (used by v39 to check a tank's miles). Compare with the dash once.
 - Clutch slip watch: rpm / mph vs `cfg.k[gear]` under load; 5th reads 44.77 +/- 0.1, so a 2 % slip is visible.
 - Steering-wheel buttons as a remote: 0x275 b1 (read only, never transmit). Use presses the cruise ignores.
 - Rev-match cue on the strip while the clutch is in: how far rpm is from the next gear's dot. The ECU's rev hang holds
   5-10 % above it, so the cue would say "wait".
 - Launch wheelspin %, brake lock-up: 0x4B0 fronts vs rears. Slow tire leak: the FL/FR/RL/RR ratios (1.0025, 1.0040,
   0.9966, 0.9969) were the same in both drives, a soft tire would shift one by ~0.3 % or more.
-- Understeer / oversteer: steering angle (0x080) vs yaw (0x073 / 0x091, both still "probable").
 - Brake trend: brake pressure per g of deceleration (0x212 b6-7), per drive.
-- Outside temperature: 0x433 b1-2 might be raw / 128 - 50 C (gives ~0 C in both recordings). Unconfirmed guess.
 - Option to leave 0x4FF (text that looks like VIN / part numbers) out of recordings.
 
 ## Open / possible next items
 - Brake pressure scale unverified (0x212 b6-7 raw/100 assumed bar); 0x20F b0-1 also logged.
-- Probable signals to confirm: 0x073 b0-1 yaw, 0x091 b4-5 second yaw.
+- To confirm in the car (v39): outside temperature against the dash, mpg after the first tank, balance on a real corner.
+- The signals doc doesn't have the Dec 22 finds yet (0x430 b2-3, 0x433 b1-2, 0x428 b1, 0x4F2 b0-2, 0x200 unit).
 - Parasitic draw of this box (strip always powered) — user will not fix on this hardware.
 - Future: XIAO ESP32-C5 carrier board with 2 CAN (HS + MS), see carrier/production docs.

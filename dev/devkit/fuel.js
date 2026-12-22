@@ -17,7 +17,7 @@ let bad = 0; const ok = (c, m) => { console.log((c ? 'PASS ' : 'FAIL ') + m); if
   await p.waitForTimeout(600);
   const d = await p.evaluate(() => ({ fuel: D.fuel, gal: D.fgal, low: D.flow, txt: $('#fuelTxt').textContent, vis: !$('#fuelBar').hidden }));
   ok(d.fuel === 59 && Math.abs(d.gal - 7.32) < 0.01 && d.low === 0, 'fuel decoded: ' + JSON.stringify(d));
-  ok(d.vis && d.txt === 'Fuel 7.3 gal · 31.2 mpg · ~228 mi left', 'fuel line: ' + d.txt);
+  ok(d.vis && d.txt === 'Fuel 7.3 gal · 31.2 mpg this tank · ~228 mi left', 'fuel line: ' + d.txt);
   await p.screenshot({ path: `${OUT}/fuel_lcd.png` });
 
   await p.evaluate(() => { FAKEBOX.fuel = { pct: 12 }; });

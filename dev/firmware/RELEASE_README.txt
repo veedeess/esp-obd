@@ -37,8 +37,10 @@ Using it
 --------
 Gauges    Live gauges in three looks (8-bit, Analog, Retro VFD). Swipe sideways to switch. The traction
           control on/off button and the fuel line live here too.
-G-meter   Cornering and braking forces with peaks, 0-60 and roll-on times, 60-0 stops, and your last shift.
-Drives    Your last drives. Releasing the hand brake starts a drive, pulling it ends one.
+G-meter   Cornering and braking forces with peaks, understeer / oversteer balance, 0-60 and roll-on times,
+          60-0 stops, your last corner and last shift.
+Drives    Your last drives, with mpg, outside temperature and cornering. Releasing the hand brake starts a
+          drive, pulling it ends one.
 Setup     Recording, Files & firmware, Car connection, Gauge look & shift light, Car setup (gears, motion
           sensor, traction control, fuel), Check engine & modules, Bench & system. Tap ? next to a setting
           for an explanation.
@@ -49,10 +51,14 @@ The Strip button at the top turns the windshield LEDs on or off.
 What's on the screen
 --------------------
 - Gauges: rpm, speed, gear, coolant, intake air, battery volts, ignition advance, throttle, manifold vacuum,
-  brake pressure, and fuel (% and gallons).
+  brake pressure, fuel (% and gallons), mpg (right now and this drive), and outside temperature.
 - Warnings are always words, never just a color: CHECK, BRAKE, SHIFT, UPSHIFT, TC OFF, LOW FUEL.
 - Fuel line: gallons left, mpg for this tank (after about 20 miles) and miles of range. If you top off less
   than about a gallon, tap "I filled up" in Setup > Car setup > Fuel (twice).
+- MPG is worked out from the engine and corrected against the fuel gauge, so it gets better over the first
+  tanks.
+- Balance (G-meter tab) says whether the car turns less (understeer) or more (oversteer) than the steering
+  wheel asks for. It learns the car's normal steering by itself in gentle curves.
 - Windshield strip: the rev needle moves across the strip with rpm, colored dots show where each gear will
   land, and the whole strip flashes red at your shift rpm. It dims automatically at night.
 - Upshift reminder: cruise too long in a gear when the next one up would still be above 2,200 rpm, and the

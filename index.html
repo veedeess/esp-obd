@@ -173,6 +173,11 @@
       <button type="button" id="clearBest">Clear times</button>
     </div>
     <p class="help" id="hTimes" hidden>Launch times start from a full stop. Roll-ons time any climb through 30-50 or 50-70. 60-0 counts a real stop from 60 or more.</p>
+    <section>
+      <h2 class="qh">Last corner <button type="button" class="qbtn" data-q="hBal" aria-label="Explain">?</button></h2>
+      <p class="hint" id="crnTxt">No corner yet. Corners over 0.2 g show up here.</p>
+      <p class="help" id="hBal" hidden>Balance compares how much the car turns with how much the steering wheel asks for. Understeer: it turns less than you ask, the front tires are sliding and the car runs wide. Oversteer: it turns more than you ask, the rear is stepping out. Past the marks at 25% for a moment, it gets its name. Under 10 mph or 0.15 g it reads STRAIGHT. The box learns your car's normal steering from gentle curves and remembers it, so the first drives are the least exact. Each drive's totals are on the Drives tab.</p>
+    </section>
     <section id="shiftSec">
       <h2 id="shTitle">Last shift</h2>
       <p class="hint" id="shInfo">No shift yet. Every clutch-in while moving is recorded, and saved to shifts.csv on the card.</p>
@@ -367,7 +372,7 @@
         <div class="bar"><span class="grow"></span>
           <button type="button" class="qbtn" data-q="hFuel" aria-label="Explain">?</button>
           <button type="button" id="fillBtn">I filled up</button></div>
-        <p class="help" id="hFuel" hidden>Fuel level comes from the car's own fuel gauge signal. Gallons are scaled from a fill-up receipt (12.4 gal tank). Tank mpg is miles since the last fill-up divided by gallons used since then; it shows after about 20 miles and 1 gallon (the signal only moves about 2 miles at a time). Range is gallons left times this tank's mpg, or the last tank's until this one has enough. The box notices a fill-up by itself when the level jumps about a gallon. For a smaller top-off, tap I filled up (twice, so a stray tap can't wipe the tank). LOW FUEL shows at about 2 gallons left.</p>
+        <p class="help" id="hFuel" hidden>Fuel level comes from the car's own fuel gauge signal. Gallons are scaled from a fill-up receipt (12.4 gal tank). Tank mpg is miles since the last fill-up divided by gallons used since then; it shows after about 20 miles and 1 gallon (the signal only moves about 2 miles at a time). Range is gallons left times this tank's mpg, or the last tank's until this one has enough. The box notices a fill-up by itself when the level jumps about a gallon. For a smaller top-off, tap I filled up (twice, so a stray tap can't wipe the tank). LOW FUEL shows at about 2 gallons left. Live mpg on the gauges is different: the box works it out from the engine's air, ten times a second, then corrects it against the fuel gauge, so it gets better over the first tanks.</p>
       </details>
     </details>
 
@@ -585,7 +590,9 @@ const gauges = makePanel($('#lcd'), 320, [
   { key: 'tps',  x: 160, y: 180, w: 160, h: 60,  label: 'THROTTLE', unit: '%',  tmpl: '###',   padB: 5, d: SMALL },
   { key: 'map',  x: 0,   y: 240, w: 160, h: 60,  label: 'MAP',      unit: 'KPA', tmpl: '###',  padB: 5, d: SMALL, draw: drawVac },
   { key: 'bp',   x: 160, y: 240, w: 160, h: 60,  label: 'BRAKE',    unit: 'BAR', tmpl: '##',   padB: 5, d: SMALL, draw: drawBp },
-  { key: 'fuel', x: 0,   y: 300, w: 320, h: 60,  label: 'FUEL',     unit: '%',  tmpl: '###',   padB: 5, d: SMALL, draw: drawFuel }
+  { key: 'fuel', x: 0,   y: 300, w: 320, h: 60,  label: 'FUEL',     unit: '%',  tmpl: '###',   padB: 5, d: SMALL, draw: drawFuel },
+  { key: 'mpg',  x: 0,   y: 360, w: 160, h: 60,  label: 'MPG',      tmpl: '##.#',  padB: 5, d: SMALL, draw: drawMpg },
+  { key: 'oat',  x: 160, y: 360, w: 160, h: 60,  label: 'OUTSIDE',  unit: '°F', tmpl: '###',   padB: 5, d: SMALL }
 ]);
 
 // Vacuum next to MAP, against the outside pressure. That's read as MAP with the key on and the
@@ -626,6 +633,14 @@ function drawFuel(p, b) {
   drawText(p, t, b.x + b.w - PAD_R - textWidth(t, 1), b.y + 12, 1, '#b4b4b4');
 }
 
+// MPG right now (v39 firmware), with this drive's figure top right. Standing still there is no mpg: idle use instead.
+const idling = () => D.mpg == null && D.gph != null;
+function drawMpg(p, b) {
+  if (Date.now() - lastMsg > 1500) return;
+  const t = idling() ? `IDLE ${D.gph.toFixed(2)} GAL/H` : D.dmpg != null ? `DRIVE ${D.dmpg.toFixed(1)}` : '';
+  drawText(p, t, b.x + b.w - PAD_R - textWidth(t, 1), b.y + 12, 1, '#b4b4b4');
+}
+
 const num = (v, dec = 0) => {
   if (v == null) return null;
   const s = dec ? v.toFixed(dec) : String(Math.round(v));
@@ -636,13 +651,13 @@ function gaugeVals() {
   return {
     rpm: num(D.rpm), mph: num(D.mph), gear: D.gear > 0 ? String(D.gear) : '-',
     ect: num(D.ect), iat: num(D.iat), volt: num(D.volt, 1), adv: num(D.adv, 1), tps: num(D.tps),
-    map: num(D.map), bp: num(D.bp), fuel: num(D.fuel)
+    map: num(D.map), bp: num(D.bp), fuel: num(D.fuel), mpg: num(D.mpg, 1), oat: num(D.oat)
   };
 }
 
 /* ================= gauge themes: 8-bit / Analog / Retro VFD ================= */
 // Page-only looks for the Gauges tab, saved on this phone. '8-bit' is the LCD panel above.
-// 'Analog' and 'Retro VFD' draw on their own canvas (#tcv, 360 x 580 virtual px) every animation
+// 'Analog' and 'Retro VFD' draw on their own canvas (#tcv, 360 x 622 virtual px) every animation
 // frame, so needles and bars move smoothly between the box's 20 updates a second. Each look has a
 // static layer (faces, scales, labels: drawn once per size), the moving parts, then a glass layer.
 const THEMES = ['lcd', 'analog', 'vfd'];
@@ -650,7 +665,7 @@ const THEME_NAME = { lcd: '8-bit', analog: 'Analog', vfd: 'Retro VFD' };
 let theme = 'lcd';
 try { theme = localStorage.getItem('espobd.theme') || 'lcd'; } catch (e) {}
 if (!THEMES.includes(theme)) theme = 'lcd';
-const TW = 360, TH = 580, TAU = Math.PI * 2;
+const TW = 360, TH = 622, TAU = Math.PI * 2;
 const tcv = $('#tcv'), tg = tcv.getContext('2d');
 let tk = 1, tLayers = null, tKey = '', tLast = 0, tWasLive = false, tSweep = -1e9;
 const clamp = (x, a, b) => Math.max(a, Math.min(b, x));
@@ -722,6 +737,13 @@ function rrect(c, x, y, w, h, r) {
 function txt(c, s, x, y, size, col, align = 'center', weight = 'bold') {
   c.font = `${weight} ${size}px ${FF}`; c.fillStyle = col; c.textAlign = align; c.textBaseline = 'middle';
   c.fillText(s, x, y);
+}
+
+// Trip computer strip along the bottom of Analog and Retro VFD (v39 firmware): [two label lines, value]
+const TRIP = { y: 586, h: 30, w: 108, x: [10, 126, 242] };
+function tripVals(L) {
+  const f = (v, d) => L && v != null ? num(v, d) : null;
+  return [L && idling() ? ['GAL/H', 'IDLE', f(D.gph, 2)] : ['MPG', 'NOW', f(D.mpg, 1)], ['MPG', 'DRIVE', f(D.dmpg, 1)], ['OUT', '°F', f(D.oat, 0)]];
 }
 
 /* ---------- Analog: needle dials ---------- */
@@ -849,6 +871,8 @@ function anStatic(c, gl) {
     txt(c, b.lab, b.x + b.w / 2, b.y - 9, 10, '#9c9c9c');
   }
 
+  for (const x of TRIP.x) anWin(c, x, TRIP.y, TRIP.w, TRIP.h);        // trip computer
+
   // glass: a soft highlight across the top of each round dial
   for (const d of [T, S, V, B]) {
     gl.save(); gl.beginPath(); gl.arc(d.cx, d.cy, d.r, 0, TAU); gl.clip();
@@ -916,6 +940,12 @@ function anDraw(c, dt, ts, L, sw) {
     }
     txt(c, has(v) ? String(Math.round(v)) + (b.k === 'bp' ? '' : '%') : '--', b.x + b.w / 2, b.y + b.h + 11, 12, '#f2f2f2');
   }
+
+  tripVals(L).forEach(([a, b, v], i) => {
+    const x = TRIP.x[i], y = TRIP.y;
+    txt(c, a, x + 7, y + 10, 9, '#9c9c9c', 'left'); txt(c, b, x + 7, y + 21, 9, '#9c9c9c', 'left');
+    txt(c, v ?? '--', x + TRIP.w - 8, y + 16, 21, '#f2f2f2', 'right');
+  });
 
   // warning lamps: the word is the signal, the color is extra
   anLamp(c, 8, 8, 66, 22, 'CHECK', L && D.mil, '#ffb000', '#000');
@@ -1045,6 +1075,7 @@ function vfStatic(c, gl) {
     for (let j = 0; j < VB.n; j++) vfSlab(b.warn && b.lo + (j + 0.5) * (b.hi - b.lo) / VB.n >= b.warn ? gA : gC, b, i, j);
     vfText(litDim, b.lab, x + 24.5 - vfTW(b.lab, 1.25) / 2, VB.ly, 1.25);
   });
+  for (const x of TRIP.x) { vfBox(gC, x, TRIP.y, TRIP.w, TRIP.h); vfCells(gC, 3, x + 48, TRIP.y + 4, 13, 22, 3, 4, true); }
   vfGhost(c, gC, VC); vfGhost(c, gA, VA);
   vfGlow(c, lit, VC, 6);
   c.save(); c.globalAlpha = 0.62; vfGlow(c, litDim, VC, 5); c.restore();
@@ -1110,6 +1141,12 @@ function vfDraw(c, dt, ts, L, sw) {
     for (let j = 0; j < cnt; j++) vfSlab(amb || (b.warn && b.lo + (j + 0.5) * (b.hi - b.lo) / VB.n >= b.warn) ? A1 : C1, b, i, j);
   });
 
+  tripVals(L).forEach(([a, b, v], i) => {
+    const x = TRIP.x[i], y = TRIP.y;
+    vfText(C1, a, x + 6, y + 5, 1.15); vfText(C1, b, x + 6, y + 17, 1.15);
+    vfNum(C1, v, 3, x + 48, y + 4, 13, 22, 3, 4);
+  });
+
   vfGlow(c, C1, VC);
   vfGlow(c, A1, VA);
   if (shift) {                                        // gear numeral cut out of the lit amber box
@@ -1142,25 +1179,54 @@ function drawBall(p, b) {
   drawText(p, 'ACCEL', cx - 14, b.y + b.h - 12, 1, '#8c8c8c');
 }
 
+// Balance (v39 firmware): does the car turn as much as the wheel asks? Bar from the middle: right = less (understeer),
+// left = more (oversteer). The word appears top right, and stays 3 s after a slide so there's time to look.
+const balHold = { st: 0, pct: 0, t: 0 };
+function balSee(j) {
+  if (!j.balSt) return;
+  const a = Math.abs(j.balp || 0);
+  if (j.balSt !== balHold.st || Date.now() - balHold.t > 1000) Object.assign(balHold, { st: j.balSt, pct: 0 });
+  balHold.pct = Math.max(balHold.pct, a); balHold.t = Date.now();
+}
+function drawBal(p, b) {
+  const L = Date.now() - lastMsg < 1500, cx = b.x + b.w / 2, half = 164, y = b.y + 42, h = 16;
+  fr(p, cx - half, y, half * 2, h, '#3a3a3a');
+  for (const q of [-0.25, 0.25]) fr(p, cx + q * half - 0.5, y - 3, 1, h + 6, '#8c8c8c');      // called a slide past these
+  if (L && D.balp != null) {
+    const w = Math.max(2, Math.abs(D.balp) / 100 * half);
+    fr(p, D.balp >= 0 ? cx : cx - w, y, w, h, WHITE);
+  }
+  fr(p, cx - 1, y - 6, 2, h + 12, WHITE);
+  drawText(p, 'OVERSTEER', cx - half, y + h + 6, 1, '#b4b4b4');
+  drawText(p, 'UNDERSTEER', cx + half - textWidth('UNDERSTEER', 1), y + h + 6, 1, '#b4b4b4');
+  if (!L) return;
+  const age = Date.now() - balHold.t, slide = balHold.st && age < 3000;
+  const t = slide ? `${balHold.st === 1 ? 'UNDERSTEER' : 'OVERSTEER'} ${Math.round(balHold.pct)}%` : D.balp != null ? 'NEUTRAL' : 'STRAIGHT';
+  const x = b.x + b.w - PAD_R - textWidth(t, 2);
+  if (slide && age < 300) fr(p, x - 4, b.y + 4, textWidth(t, 2) + 8, 20, '#ffb000');           // happening now: tag
+  drawText(p, t, x, b.y + 7, 2, slide && age < 300 ? BLACK : slide || D.balp != null ? WHITE : '#8c8c8c');
+}
+
 const GD = { w: 24, h: 44, t: 6, g: 5 };
 const TD = { w: 17, h: 30, t: 4, g: 4 };
 const third = (key, x, y, label, tmpl = '##.##') => ({ key, x, y, w: 120, h: 62, label, tmpl, d: TD, padB: 6 });
 const gpanel = makePanel($('#glcd'), 360, [
   { key: 'ball', x: 0, y: 0, w: 360, h: 330, label: 'G-FORCE', draw: drawBall },
-  { key: 'lon', x: 0,   y: 330, w: 180, h: 74, label: 'ACCEL/BRAKE', unit: 'G', tmpl: '##.##', d: GD, padB: 6 },
-  { key: 'lat', x: 180, y: 330, w: 180, h: 74, label: 'CORNER',      unit: 'G', tmpl: '##.##', d: GD, padB: 6 },
-  third('pa',    0,   404, 'MAX ACC'),
-  third('pb',    120, 404, 'MAX BRK'),
-  third('pl',    240, 404, 'MAX LAT'),
-  third('t30',   0,   466, '0-30'),
-  third('t60',   120, 466, '0-60'),
-  third('b60',   240, 466, 'BEST 0-60'),
-  third('r35',   0,   528, '30-50'),
-  third('r57',   120, 528, '50-70'),
-  third('t8',    240, 528, '1/8 MI'),
-  third('trap8', 0,   590, 'TRAP MPH', '###'),
-  third('b60ft', 120, 590, '60-0 FT',  '###'),
-  third('b60s',  240, 590, '60-0 SEC'),
+  { key: 'bal', x: 0, y: 330, w: 360, h: 76, label: 'BALANCE', draw: drawBal },
+  { key: 'lon', x: 0,   y: 406, w: 180, h: 74, label: 'ACCEL/BRAKE', unit: 'G', tmpl: '##.##', d: GD, padB: 6 },
+  { key: 'lat', x: 180, y: 406, w: 180, h: 74, label: 'CORNER',      unit: 'G', tmpl: '##.##', d: GD, padB: 6 },
+  third('pa',    0,   480, 'MAX ACC'),
+  third('pb',    120, 480, 'MAX BRK'),
+  third('pl',    240, 480, 'MAX LAT'),
+  third('t30',   0,   542, '0-30'),
+  third('t60',   120, 542, '0-60'),
+  third('b60',   240, 542, 'BEST 0-60'),
+  third('r35',   0,   604, '30-50'),
+  third('r57',   120, 604, '50-70'),
+  third('t8',    240, 604, '1/8 MI'),
+  third('trap8', 0,   666, 'TRAP MPH', '###'),
+  third('b60ft', 120, 666, '60-0 FT',  '###'),
+  third('b60s',  240, 666, '60-0 SEC'),
 ]);
 
 function gVals() {
@@ -1239,7 +1305,7 @@ function fuelShow() {
   if (D.flow) p.push('LOW FUEL');
   p.push(`Fuel ${D.fgal != null ? D.fgal.toFixed(1) + ' gal' : D.fuel + '%'}`);
   const mpg = t[2] > 0 ? t[2] : t[3] > 0 ? t[3] : 0;
-  if (mpg) p.push(`${mpg.toFixed(1)} mpg${t[2] > 0 ? '' : ' last tank'}`);
+  if (mpg) p.push(`${mpg.toFixed(1)} mpg ${t[2] > 0 ? 'this' : 'last'} tank`);
   if (mpg && t[4] >= 0) p.push(`~${Math.round(t[4])} mi left`);
   const s = p.join(' · ');
   if ($('#fuelTxt').textContent !== s) $('#fuelTxt').textContent = s;
@@ -1250,7 +1316,8 @@ function fillTank() {
     `Since the last fill-up: ${t[0].toFixed(1)} mi, ${t[1].toFixed(2)} gal used. ` +
     (t[2] > 0 ? `This tank ${t[2].toFixed(1)} mpg. ` : 'This tank: mpg after about 20 mi and 1 gal. ') +
     (t[3] > 0 ? `Last tank ${t[3].toFixed(1)} mpg. ` : '') +
-    (t[4] >= 0 ? `Range about ${Math.round(t[4])} mi.` : '');
+    (t[4] >= 0 ? `Range about ${Math.round(t[4])} mi. ` : '') +
+    (!D.econ ? '' : D.econ[1] >= 1.5 ? `Live mpg is matched to ${D.econ[1].toFixed(0)} gal on the fuel gauge.` : 'Live mpg is an estimate until the gauge has moved 1.5 gal.');
 }
 let fillArm = 0;
 $('#fillBtn').addEventListener('click', async () => {
@@ -1267,7 +1334,18 @@ $('#fillBtn').addEventListener('click', async () => {
   } catch (e) { toast('Not sent: no connection'); }
 });
 
+// Last corner (v39 firmware): D.bal = seconds of curves learned from, count, 1 left / -1 right, g, mph going in, under %, over %
+function cornerShow() {
+  const b = D.bal;
+  if (!b) return;
+  const slip = [b[5] ? `understeer up to ${b[5]}%` : '', b[6] ? `oversteer up to ${b[6]}%` : ''].filter(Boolean).join(', ');
+  const learned = b[0] < 60 ? ' The box is still learning your steering: a few gentle curves do it.' : '';
+  $('#crnTxt').textContent = (b[1] ? `${b[2] > 0 ? 'Left' : 'Right'}, ${b[3].toFixed(2)} g, ${b[4]} mph going in: ${slip || 'no understeer or oversteer'}.`
+    : 'No corner yet. Corners over 0.2 g show up here.') + learned;
+}
+
 function onData(j) {
+  balSee(j);
   tcShow(j);
   fuelShow();
   if (j.lat != null) {
@@ -1309,8 +1387,8 @@ function statusLine() {
 // characteristic. Every notification is [kind][flags][payload], flags 0x40 first piece,
 // 0x80 last piece, low 6 bits a running piece number. Kinds: 1 live data, 2 strip pixels,
 // 3 reply "<id> <code> <body>", 4 box info JSON, 5 file data (4-byte offset, then the bytes).
-const PAGE_VER = '2026-12-22 v28';
-const FW_WANT = 38;                      // box firmware this page was made for (Setup says so when the box is older)
+const PAGE_VER = '2026-12-22 v29';
+const FW_WANT = 39;                      // box firmware this page was made for (Setup says so when the box is older)
 const BLE_NAME = 'ESP-OBD';
 const BLE_SVC = '251bd19c-5681-4e39-a7d2-a72479e263ed';
 const BLE_TX  = '9e4e5595-8349-4640-8bad-6d1fff01095c';   // box -> phone
@@ -1437,6 +1515,13 @@ function decodeLive(m) {
     j.flow = f === 0xFF ? 0 : f >> 7;
   } else { j.fgal = j.fuel = null; j.flow = 0; }
   j.up = m.length >= 68 ? dv.getUint8(67) & 1 : 0;   // v36 firmware: upshift reminder
+  if (m.length >= 77) {                         // v39 firmware: fuel use, mpg now / this drive, outside temp, balance
+    const v = (at, sc) => { const x = dv.getInt16(at, true); return x === -32768 ? null : x / sc; };
+    j.gph = v(68, 100); j.mpg = v(70, 10); j.dmpg = v(72, 10); j.oat = v(74, 10);
+    const b = dv.getInt8(76);
+    j.balp = b === -128 ? null : b;             // % less (+, understeer) / more (-, oversteer) turn than asked for
+    j.balSt = (dv.getUint8(67) >> 1) & 3;       // 1 understeer, 2 oversteer
+  } else { j.gph = j.mpg = j.dmpg = j.oat = j.balp = null; j.balSt = 0; }
   return j;
 }
 
@@ -1472,6 +1557,7 @@ function btDeliver(kind, m) {
       if (D.log) D.log = boxLog || D.log;
       if (grpOn('sys')) fillSys();
       if (grpOn('fuel')) fillTank();
+      if ($('#tab-g').classList.contains('on')) cornerShow();
       if (secOn('files')) wifiInfo();
     } catch (e) {}
   }
@@ -1667,7 +1753,7 @@ document.querySelectorAll('nav button').forEach(b => b.addEventListener('click',
   const t = b.dataset.tab;
   document.querySelectorAll('nav button').forEach(x => x.setAttribute('aria-pressed', String(x === b)));
   document.querySelectorAll('.tab').forEach(x => x.classList.toggle('on', x.id === 'tab-' + t));
-  if (t === 'g') shiftDraw();
+  if (t === 'g') { shiftDraw(); cornerShow(); }
   clearInterval(trTimer);
   if (t === 'trips') { tripsLoad(); trTimer = setInterval(tripsLoad, 5000); }
   setupSecs();
@@ -1817,6 +1903,8 @@ function fillSys() {
     ['G-meter source', on ? (D.gcar ? "car's sensor" : D.imu ? "box's sensor (car signal missing)" : 'none') : '—'],
     ['Box motion sensor', on ? (D.imu ? 'ok' : 'not found') : '—'],
     ['Brake switch', on && boxVer() >= 38 ? (D.brkOk ? 'ok' : 'no signal') : '—'], ['SD card', on ? (D.sd ? 'ok' : 'none') : '—'],
+    ['Outside temp', on ? (D.oat != null ? Math.round(D.oat) + '°F' : 'no signal') : '—'],
+    ['Steering learned', on && D.bal ? (D.bal[0] < 60 ? `${Math.round(D.bal[0])} s of curves so far` : `from ${Math.round(D.bal[0] / 60)} min of curves`) : '—'],
     ['Clock', on ? (D.ts ? 'set from this phone' : 'not set yet') : '—'],
     ['Screen awake', 'wakeLock' in navigator ? 'on' : 'not supported'],
     ['Firmware', D.fw || '—'], ['Page', PAGE_VER]
@@ -2283,12 +2371,16 @@ function trGears(gs) {                     // time in each gear: one bar per gea
 function trHtml(d) {
   const avg = d.m ? d.mi / (d.m / 3600) : 0;
   return trBlock('Trip', [['Distance', d.mi.toFixed(1) + ' mi'], ['Drive time', trDur(d.d)], ['Moving', trDur(d.m)],
-      ['Idle', trDur(d.i)], ['Avg speed', avg.toFixed(0) + ' mph'], ['Top speed', d.top.toFixed(0) + ' mph']]) +
+      ['Idle', trDur(d.i)], ['Avg speed', avg.toFixed(0) + ' mph'], ['Top speed', d.top.toFixed(0) + ' mph'],
+      ...(d.gal ? [['Economy', d.mpg ? d.mpg.toFixed(1) + ' mpg' : '—'], ['Fuel used', d.gal.toFixed(2) + ' gal']] : []),
+      ...(d.oat > -32768 ? [['Outside', trT(d.oat)]] : [])]) +
     trBlock('Engine', [['Max RPM', d.rpm.toLocaleString('en-US')], ['Shifts', d.sh],
       ['Coolant max / avg', trT(d.em) + ' / ' + trT(d.ea)], ['Intake max / avg', trT(d.im) + ' / ' + trT(d.ia)]]) +
     '<h3 class="trH">Time in gear</h3>' + trGears(d.gs) +
     trBlock('Driving', [['Peak accel', trG(d.gf)], ['Peak braking', trG(-d.gb)], ['Peak cornering', trG(d.gl)],
-      ['Hard stops', d.hs], ['Max pedal', d.pm + '%'], ['Full throttle', trDur(d.wot)]]) +
+      ['Hard stops', d.hs], ['Max pedal', d.pm + '%'], ['Full throttle', trDur(d.wot)],
+      ...(d.cn ? [['Corners over 0.2 g', d.cn], ['Understeer', d.un ? `${d.un}×, max ${d.us}%` : 'none'],
+        ['Oversteer', d.on ? `${d.on}×, max ${d.os}%` : 'none']] : [])]) +
     trBlock('Shifts', d.ca ? [['Avg clutch-in', (d.ca / 1000).toFixed(2) + ' s'], ['Quickest', (d.cb / 1000).toFixed(2) + ' s'],
       ['Slowest', (d.cw / 1000).toFixed(2) + ' s'], ['Avg RPM fall', d.dr ? d.dr.toLocaleString('en-US') + ' rpm/s' : '—'],
       ['Heel-toe', d.ht]] : [['Shifts', 'none recorded']]);
@@ -2305,7 +2397,7 @@ async function tripsLoad() {
     const open = new Set([...document.querySelectorAll('#trList details[open]')].map(e => e.dataset.t));
     $('#trList').innerHTML = j.list.length ? j.list.map(d =>
       `<details class="trD" data-t="${d.t}-${d.d}"${open.has(`${d.t}-${d.d}`) ? ' open' : ''}><summary>` +
-      `<span class="trW">${trWhen(d.t)}</span><span class="trS">${d.mi.toFixed(1)} mi · ${trDur(d.d)} · top ${d.top.toFixed(0)} mph</span></summary>` +
+      `<span class="trW">${trWhen(d.t)}</span><span class="trS">${d.mi.toFixed(1)} mi · ${trDur(d.d)} · ${d.mpg ? d.mpg.toFixed(1) + ' mpg' : 'top ' + d.top.toFixed(0) + ' mph'}</span></summary>` +
       trHtml(d) + '</details>').join('') : '<p class="hint">No finished drives yet.</p>';
     $('#trLast').hidden = !j.last;                           // box v28+: how the last drive ended
     if (j.last) $('#trLast').textContent = 'Last drive: ' + j.last;

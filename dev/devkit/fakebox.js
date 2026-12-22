@@ -1,6 +1,6 @@
 /* ===== PREVIEW ONLY: a fake ESP-OBD so the page runs with no box attached =====
    Keep it in step with the firmware: FW below, /cfg keys, live packet, strip drawing, /canids. */
-const FW = '2026-12-22 v38';
+const FW = '2026-12-22 v39';
 const CFG = { rpmLo: 1000, rpmHi: 6500, shift: 6200, bri: 40, briNight: 6, night: 0, flip: 0, flash: 1, dots: 1,
   k: [240, 122, 76, 56, 45], fwd: 1, flipZ: 0, logHz: 10, demo: 1, autoDim: 1, lat: 42.73, lon: -84.55, canTx: 0,
   motion: 0, tachW: 1, gearW: 1, colors: 0, tachCol: '#ffffff', gearCol: '#ff0000', stripOff: 0, tcAuto: 0,
@@ -54,7 +54,7 @@ function timerStep(v, t, lon) {
 
 const SM = { spd: 0, vis: [0, 0, 0, 0, 0], rpmS: 0, holdT: null, holdG: [null, null, null, null, null] };
 const GLIDE_HOLD = 0.25;
-function stripHex(rpm, mph, gear, now) {          // same drawing rules as firmware v38 (stripTick, band)
+function stripHex(rpm, mph, gear, now) {          // same drawing rules as firmware v39 (stripTick, band)
   const N = 80, px = Array.from({ length: N }, () => [0, 0, 0]);
   const bri = (CFG.night ? CFG.briNight : CFG.bri) / 255;
   const put = (i, c, a, top) => {
@@ -165,6 +165,11 @@ function sim() {
     px: stripHex(p.rpm, p.mph, gear, now),
     mode: 'Hotspot', ssid: 'ESP-OBD', ip: '192.168.4.1', host: 'esp-obd.local', cli: 1, fw: window.FAKEBOX?.fw || FW, dg: (MODS.scanAt || performance.now() < MODS.busyUntil) ? 1 : 0
   };
+  const F = window.FAKEBOX || {};                       // v39: mpg, outside temperature, balance (FAKEBOX.bal / .oat override)
+  LAST.gph = F.gph ?? [0.2, 3.9, 1.9, 0][S.phase];
+  LAST.mpg = p.mph < 3 ? null : LAST.gph < 0.02 ? 99.9 : Math.min(99.9, p.mph / LAST.gph);
+  LAST.oat = F.oat ?? 41;
+  LAST.bal = F.bal !== undefined ? F.bal : S.phase === 2 ? Math.round(18 * Math.sin(now / 1300)) : null;
   if (REC.on) LAST.lsec = Math.floor((now - REC.start) / 1000);
   if (!CFG.canTx) { LAST.adv = LAST.volt = LAST.stft = LAST.ltft = null; }   // polled-only: need Transmit
   return LAST;
@@ -308,7 +313,8 @@ const fakeApi = async (url, opt = {}) => {
   const SVC = '251bd19c-5681-4e39-a7d2-a72479e263ed', TXU = '9e4e5595-8349-4640-8bad-6d1fff01095c', RXU = '27ea4118-58eb-4fab-bd3b-70998e5e898f';
   const FB = window.FAKEBOX = { mtu: +(new URLSearchParams(location.search).get('mtu') || 517), paired: false, conn: false, subbed: false,
     q: [], reqs: [], log: [], remembered: !!new URLSearchParams(location.search).get('remember'),
-    logs: LOGS, fuel: { pct: 59 }, tank: [154.2, 4.94, 31.2, 30.5, 228] };   // v32: tank = mi, gal used, mpg, last tank mpg, range
+    logs: LOGS, fuel: { pct: 59 }, tank: [154.2, 4.94, 31.2, 30.5, 228],
+    econ: [0.94, 5.1], balI: [340, 3, 1, 0.46, 38, 28, 0] };   // v39: live mpg correction; seconds learned + last corner   // v32: tank = mi, gal used, mpg, last tank mpg, range
   const wait = ms => new Promise(r => setTimeout(r, ms));
   class Chr extends EventTarget {
     constructor(uuid) { super(); this.uuid = uuid; this.value = null; }
@@ -366,7 +372,7 @@ const fakeApi = async (url, opt = {}) => {
     }
   }
   function live(L) {
-    const b = new DataView(new ArrayBuffer(68)); let o = 0;
+    const b = new DataView(new ArrayBuffer(77)); let o = 0;
     const i16 = (v, sc) => { b.setInt16(o, v == null ? -32768 : Math.max(-32767, Math.min(32767, Math.round(v * sc))), true); o += 2; };
     [['rpm', 1], ['mph', 10], ['ect', 1], ['iat', 1], ['adv', 10], ['tps', 1], ['load', 1], ['volt', 100], ['stft', 10], ['ltft', 10],
      ['lon', 1000], ['lat', 1000], ['t30', 100], ['t60', 100], ['b60', 100], ['t8', 100], ['trap8', 1], ['r35', 100], ['r57', 100],
@@ -383,7 +389,10 @@ const fakeApi = async (url, opt = {}) => {
     const F = FB.fuel;                               // v32: fuel gallons x100, then % (+0x80 low), 0xFF = no reading
     i16(F ? F.pct * 12.4 / 100 : null, 100);
     b.setUint8(o++, F ? (Math.round(F.pct) | (F.pct <= 15 ? 0x80 : 0)) : 0xFF);
-    b.setUint8(o++, FB.up ? 1 : 0);                  // v36: upshift reminder
+    const bl = L.bal;                                // v36: upshift reminder; v39: balance state in bits 1-2
+    b.setUint8(o++, (FB.up ? 1 : 0) | ((bl == null ? 0 : bl >= 25 ? 1 : bl <= -25 ? 2 : 0) << 1));
+    i16(L.gph, 100); i16(L.mpg, 10); i16(FB.dmpg !== undefined ? FB.dmpg : 31.4, 10); i16(L.oat, 10);   // v39
+    b.setInt8(o++, bl == null ? -128 : bl);
     return new Uint8Array(b.buffer);
   }
   // fake shift log: when the simulated gear goes up, make a shift shaped like the captured 1-2
@@ -420,10 +429,12 @@ const fakeApi = async (url, opt = {}) => {
     const d = Math.floor(Date.now() / 1000) - fd.t0;
     const cur = { t: fd.t0, d, m: Math.round(d * 0.8), i: Math.round(d * 0.2), mi: fd.mi, top: fd.top, rpm: Math.round(fd.rpm),
       gs: fd.gs.map(Math.round), sh: FB.shiftN, em: 196, ea: 190, im: 78, ia: 74, gf: Math.round(fd.gf), gb: Math.round(fd.gb), gl: Math.round(fd.gl),
-      hs: 0, pm: 100, wot: 12, ca: FB.shiftN ? 1080 : 0, cb: 820, cw: 1300, dr: 1500, ht: 0 };
+      hs: 0, pm: 100, wot: 12, ca: FB.shiftN ? 1080 : 0, cb: 820, cw: 1300, dr: 1500, ht: 0,
+      gal: fd.mi / 31, mpg: fd.mi > 0.3 ? 31 : 0, oat: 41, cn: 4, us: 28, os: 0, un: 1, on: 0 };
     const past = (h, mi, d, top) => ({ t: fd.t0 - h * 3600, d, m: Math.round(d * 0.85), i: Math.round(d * 0.15), mi, top, rpm: 5200 + h * 40,
       gs: [40, 160, 420, 520, Math.round(d * 0.3)], sh: 38 + h, em: 201, ea: 194, im: 81, ia: 70, gf: 280, gb: -460, gl: 380, hs: 1,
-      pm: 100, wot: 9, ca: 1120, cb: 760, cw: 1680, dr: 1460, ht: 2 });
+      pm: 100, wot: 9, ca: 1120, cb: 760, cw: 1680, dr: 1460, ht: 2,
+      ...(h < 50 ? { gal: mi / 32.6, mpg: 32.6, oat: 34, cn: 22, us: 41, os: 27, un: 3, on: 1 } : { gal: 0, mpg: 0, oat: -32768, cn: 0, us: 0, os: 0, un: 0, on: 0 }) });
     return { n: 3, cur, list: [past(3, 14.2, 1520, 63), past(26, 31.7, 2810, 74), past(50, 6.3, 840, 48)],
       last: 'Kept: 14.2 mi, 25 min. Ended by the hand brake.', mode: 'hb', hb: 0 };
   }
@@ -479,7 +490,7 @@ const fakeApi = async (url, opt = {}) => {
       }
       if (now - tI >= 1000) {
         tI = now; const L = FB.L || sim();
-        queue(4, new TextEncoder().encode(JSON.stringify({ log: L.log, mode: 'Bluetooth', ssid: 'ESP-OBD', ip: '192.168.4.1', host: 'esp-obd.local', cli: 0, fw: window.FAKEBOX?.fw || FW, mtu: FB.mtu, files: 1, bt: [3, 0, 4900, 180], tank: FB.tank })), true);
+        queue(4, new TextEncoder().encode(JSON.stringify({ log: L.log, mode: 'Bluetooth', ssid: 'ESP-OBD', ip: '192.168.4.1', host: 'esp-obd.local', cli: 0, fw: window.FAKEBOX?.fw || FW, mtu: FB.mtu, files: 1, bt: [3, 0, 4900, 180], tank: FB.tank, econ: FB.econ, bal: FB.balI })), true);
       }
     }
     sendSome();

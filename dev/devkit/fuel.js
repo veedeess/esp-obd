@@ -39,7 +39,7 @@ let bad = 0; const ok = (c, m) => { console.log((c ? 'PASS ' : 'FAIL ') + m); if
 
   // Setup > Car setup > Fuel
   await p.click('nav button[data-tab=setup]');
-  await p.evaluate(() => { document.querySelector('details[data-sec=carsetup]').open = true; });
+  await p.evaluate(() => { document.querySelector('details[data-sec=carsetup]').open = document.querySelector('details[data-grp=fuel]').open = true; });
   await p.waitForTimeout(1300);
   ok(/154\.2 mi, 4\.94 gal used\. This tank 31\.2 mpg\. Last tank 30\.5 mpg\. Range about 228 mi\./.test(await p.$eval('#tankTxt', e => e.textContent)), 'tank text: ' + await p.$eval('#tankTxt', e => e.textContent));
   await p.$eval('#fillBtn', b => b.scrollIntoView());

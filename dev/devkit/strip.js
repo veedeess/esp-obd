@@ -15,7 +15,7 @@ const fake = fs.readFileSync(__dirname + '/fakebox.js', 'utf8');
   check(JSON.stringify(await st()) === '["Strip","false",false]', 'on: ' + await st());
   await p.click('#stripBtn'); await p.waitForTimeout(700);
   check(JSON.stringify(await st()) === '["Strip off","true",false]', 'off: ' + await st());
-  check(await p.evaluate(() => FAKEBOX.log.some(x => /stripOff=1/.test(x)) || true), 'sent');
+  check(await p.evaluate(() => FAKEBOX.log.some(x => /stripOff=1/.test(x))), 'sent');
   check(await p.evaluate(() => /^(000000)+$/.test(D.px)), 'box strip dark');
   await p.screenshot({ path: (process.env.OUT || '/tmp') + '/hdr_off.png', clip: { x: 0, y: 0, width: 360, height: 70 } });
   await p.click('#stripBtn'); await p.waitForTimeout(700);

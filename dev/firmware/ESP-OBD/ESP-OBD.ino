@@ -2,9 +2,9 @@
   ESP-OBD  —  Fiesta OBD box
   ---------------------------------------------------------------------------
   Phone page (Bluetooth): gauges, G-meter + performance timers, check-engine
-  codes, Ford module scan + per-module codes (UDS), log start/mark, live CAN
-  bus view + raw capture, setup. Hosted on GitHub Pages, talks to the box over BLE.
-  WiFi page (hotspot): saved logs (view/download/delete) + firmware upload.
+  codes, Ford module scan + per-module codes (UDS), recording + file download, live
+  CAN bus view, setup. Hosted on GitHub Pages, talks to the box over BLE.
+  WiFi page (hotspot): saved files (view/download/delete) + firmware upload.
   Windshield strip: rev needle + gear dots (80 x WS2812B, 160/m FCOB).
 
   Board : Seeed XIAO ESP32-C3   (Tools > USB CDC On Boot: Enabled)
@@ -45,7 +45,7 @@
 #include "webpage.h"
 
 // ===================== names / network =====================
-#define FW_VERSION "2026-12-17 v37"
+#define FW_VERSION "2026-12-22 v38"
 #define HOSTNAME  "esp-obd"        // http://esp-obd.local, OTA port name
 #define AP_SSID   "ESP-OBD"
 #define AP_PASS   "your-password"  // WPA2, 8+ characters: set your own (public copy)
@@ -60,7 +60,7 @@
 #define PIN_CAN_TX    5    // D3  SN65 CTX
 #define PIN_SDA       6    // D4  IMU SDA
 #define PIN_SCL       7    // D5  IMU SCL
-#define PIN_LED       10   // D10 strip DIN (330R at the strip)
+#define PIN_LED       10   // D10 strip DIN
 #define PIN_SD_CS     3    // D1  SD CS
 #define PIN_SD_MOSI   20   // D7  SD MOSI / DI
 #define PIN_SD_SCK    8    // D8  SD SCK / CLK
@@ -91,7 +91,10 @@ const uint32_t BOOT_HOLD_MS    = 300000;  // after power-on (not a wake): stay u
 const uint32_t PUSH_MS         = 50;      // web page updates, 20 Hz
 
 // ===================== settings (saved in flash) =====================
-const uint8_t CFG_VER = 10;
+// Adding a setting: put it at the END, bump CFG_VER, and set its default in loadCfg() for the older version.
+// Don't rely on the default below for that: the struct is saved with its padding bytes, so a new field can land
+// on a byte an older save already filled with 0 (v36/v37: the upshift reminder came up off, its pedal floor 0).
+const uint8_t CFG_VER = 11;
 struct Config {
   uint8_t  ver      = CFG_VER;
   uint16_t rpmLo    = 1000;   // strip left end
@@ -143,6 +146,7 @@ struct Config {
   // added v37
   uint8_t  upPedalMin = 5;       // cruising also needs pedal above this %, so coasting / engine braking doesn't count
 } cfg;
+static_assert(sizeof(Config) == 136, "Config changed: bump CFG_VER and set the new field's default in loadCfg()");
 
 Preferences prefs;
 WebServer server(80);
@@ -154,7 +158,7 @@ enum { P_RPM, P_SPD, P_ECT, P_IAT, P_ADV, P_TPS, P_LOAD, P_VOLT, P_STFT, P_LTFT,
 const int P_LOGN = P_MON;   // PIDs before this one go to the page and the log
 const uint8_t PID_CODE[P_N] = {0x0C, 0x0D, 0x05, 0x0F, 0x0E, 0x11, 0x04, 0x42, 0x06, 0x07, 0x01};
 const char*   PID_KEY[P_N]  = {"rpm", "mph", "ect", "iat", "adv", "tps", "load", "volt", "stft", "ltft", "mon"};
-const uint8_t PID_DEC[P_N]  = {0, 1, 0, 0, 1, 0, 0, 1, 1, 1, 0};
+const uint8_t PID_DEC[P_N]  = {0, 1, 0, 0, 1, 0, 0, 2, 1, 1, 0};   // decimals in the recording (volts 2 since v38)
 float    pv[P_N];       // value in display units (mph, °F, %)
 uint32_t pt[P_N];       // millis() of last good reply, 0 = never
 uint8_t  pmiss[P_N];
@@ -196,7 +200,7 @@ struct DriveSum {            // one drive, key on to key off (v18). Saved in NVS
   uint8_t  pedalMax;         // %
   uint16_t clAvg, clBest, clWorst, dropAvg;  // clutch-in ms, rpm/s fall (0 = no shifts)
 };
-struct ShiftPt { uint32_t ms; uint16_t rpm, mph10; uint8_t pedal, tps, brk; };   // brk: 0 off, 1 on, 0xFF no signal   // pedal 0-200 (/2 %), tps 0-255; 0xFF/0xFFFF = no value
+struct ShiftPt { uint32_t ms; uint16_t rpm, mph10; uint8_t pedal, tps, brk; };   // brk: 0 off, 1 on; pedal 0-200 (/2 %), tps 0-254; 0xFF/0xFFFF = no value
 
 NimBLECharacteristic* bleTxChr = nullptr;
 QueueHandle_t         bleReqQ;
@@ -258,7 +262,6 @@ bool fresh(int i, uint32_t maxAge = 0) {
   return pt[i] && (millis() - pt[i] < maxAge);
 }
 
-// poll pattern: R = RPM, S = speed, M = medium list, L = slow list
 // Values the car broadcasts on its own (confirmed from drive captures, live in listen-only):
 //   0x201 100 Hz: bytes 0-1 rpm, bytes 4-5 speed /100 km/h     0x420 10 Hz: byte 0 coolant -40 C
 //   0x424 10 Hz: byte 2 load, byte 6 throttle (x100/255), byte 7 intake air -40 C
@@ -266,7 +269,7 @@ bool fresh(int i, uint32_t maxAge = 0) {
 // Only advance, volts, fuel trims and the check-engine status need polling (Transmit on).
 // A broadcast value that goes stale joins the polling until it comes back.
 const bool BC_PID[P_N] = {1, 1, 1, 1, 0, 1, 1, 0, 0, 0, 0};   // rpm mph ect iat adv tps load volt stft ltft mon
-uint8_t rrI = 0;              // round-robin position over the PIDs
+uint8_t rrI = 0;              // nextPid(): round-robin position over the PIDs
 
 // ===================== state =====================
 enum { S_LISTEN, S_IDLE, S_RUN };
@@ -303,8 +306,8 @@ float    imuLon = 0, imuLat = 0;   // box IMU after leveling (fallback G source,
 bool     gCar = false;       // G-meter is on the car's sensor (else the box IMU)
 uint8_t  b190 = 0;           // 0x190 byte 2: bit 4 clutch pedal down, bit 6 brake switch (both confirmed)
 uint32_t b190T = 0;
-uint16_t steerA = 0, steerB = 0, raw073a = 0, raw073b = 0;   // 0x091 b4-5 (2nd yaw?), 0x080 b0-1 steering, 0x073 yaw, 0x073 lateral
-uint32_t steerAT = 0, steerBT = 0, raw073T = 0;
+uint16_t yaw2Raw = 0, steerRaw = 0, yawRaw = 0;   // probable: 0x091 b4-5 (2nd yaw), 0x073 b0-1 (yaw); 0x080 b0-1 steering, offset form
+uint32_t yaw2T = 0, steerT = 0, yawT = 0;
 float    steerDeg = 0;       // 0x080 b2-3: steering wheel angle, deg, + = left (confirmed, ~453 deg to each lock)
 uint16_t brkP20F = 0, brkP212 = 0;   // probable brake pressure: 0x20F b0-1, 0x212 b6-7 (raw; 0x212/100 = bar?)
 float    mapKpa = 0;                 // 0x364 b1 / 2 = MAP kPa, 33 Hz (confirmed Dec 1 vs PID 0B, within 2 kPa)
@@ -387,20 +390,19 @@ const float MPH_FTS = 1.46667f;   // mph -> feet per second
 bool     sdOk = false;
 File     logF;
 char     logName[40] = "";
-uint32_t lastLogLine = 0, lastFlush = 0, logStart = 0;
+uint32_t lastLogLine = 0, logStart = 0;
 uint16_t markN = 0;
 bool     markPending = false;
 
-// ===================== SD: raw CAN capture =====================
-File     capF;
+// ===================== SD: recording buffer, Bluetooth download =====================
 // Bluetooth download (v28): one file at a time, streamed as kind-5 messages from bleTick
 File     dlF;
-uint32_t dlOff = 0, dlSize = 0;
+uint32_t dlOff = 0, dlSize = 0, dlStartT = 0;
 const int DL_CHUNK = 2048;
-char     capName[40] = "";
+const uint32_t DL_HOLD_MS = 1800000;  // a running download keeps the box awake, 30 min at most (v38)
 static char capBuf[4096];            // recording write buffer (flushed when full and once a second)
 int      capLen = 0;
-uint32_t capFrames = 0, capFlushAt = 0, capStartMs = 0;
+uint32_t capFlushAt = 0;
 
 // ===================== v6: CAN task (receive stamping + arbitration retry) =====================
 // A small task reads the controller's alerts the instant they happen, so frames are time-stamped
@@ -438,13 +440,13 @@ uint8_t  isoSeq = 0;
 // generic OBD codes from the PCM (modes 03 / 07 / 0A, clear = 04)
 uint8_t  dgQ[4], dgQLen = 0, dgQPos = 0;
 char     dgList[3][220];                 // JSON arrays: stored, pending, permanent ("null" = no answer)
-char     dgMsg[64] = "";
+char     dgMsg[96] = "";                // the longest text here is 68 characters
 
 // Ford modules found on HS-CAN (struct Module is defined near the top)
 const int MAX_MODS = 14;               // the Fiesta has ~8 modules on HS-CAN
 Module   mods[MAX_MODS];
 int      modN = 0;
-char     modMsg[64] = "";
+char     modMsg[96] = "";
 uint8_t  scanPhase = 0, idTry = 0;       // scan: 0 listen, 1 ping addresses, 2 read part numbers
 uint16_t scanId = 0;
 int      scanIdx = 0;
@@ -477,6 +479,11 @@ void loadCfg() {
     if (cfg.ver == 9) {                                       // v24, from the Dec 1 recordings: box IMU lateral
       cfg.flipZ ^= 1;        // was the opposite sign to the car's sensor (fit -1.02). Flipping the up
       cfg.ver = 10;          // axis flips lateral only; longitudinal (correct, fit 1.09) doesn't use it
+    }
+    if (cfg.ver == 10) {                                      // v38: these two loaded as 0 from older saves (see CFG_VER)
+      cfg.upOn = 1;
+      if (!cfg.upPedalMin) cfg.upPedalMin = 5;
+      cfg.ver = 11;
     }
     if (cfg.ver != CFG_VER) cfg = Config();
   }
@@ -517,14 +524,13 @@ void makeName(char* out, size_t cap, const char* datedPrefix, const char* countP
 
 // ===================== WiFi (hotspot only — this box lives in the car) =====================
 void closeLog();
-void capStop();
 bool sdMount();
 void recFrame(const twai_message_t& m, int64_t us, bool own);
 void loadMods();
 
 void startOta() {
   ArduinoOTA.setHostname(HOSTNAME);
-  ArduinoOTA.onStart([]() { driveEnd(millis(), "a firmware update"); otaActive = true; closeLog(); capStop(); strip.clear(); ledShow(); });
+  ArduinoOTA.onStart([]() { driveEnd(millis(), "a firmware update"); otaActive = true; closeLog(); strip.clear(); ledShow(); });
   ArduinoOTA.onEnd([]() { otaActive = false; });
   ArduinoOTA.onError([](ota_error_t e) { otaActive = false; });
   ArduinoOTA.begin();                  // also starts mDNS as esp-obd.local
@@ -583,7 +589,6 @@ void restartTick(uint32_t now) {
   if (!restartAt || otaActive || (int32_t)(now - restartAt) < 0) return;
   driveEnd(now, "a WiFi/Bluetooth mode switch");   // a restart clears RAM: save the drive and close any recording first
   closeLog();
-  capStop();
   strip.clear(); ledShow();
   bootMark = restartTo;
   keepTimeMark = timeSet ? TIME_MARK : 0;
@@ -674,7 +679,7 @@ void canTask(void*) {
       taskENTER_CRITICAL(&txMux);
       if (txPendOn) { it.m = txPend; txPendOn = false; on = true; }
       taskEXIT_CRITICAL(&txMux);
-      if (on) { it.tHi = nowUs >> 32; it.tLo = (uint32_t)nowUs; it.own = true; if (xQueueSend(rxQ, &it, 0) != pdTRUE) rxQDrop++; }
+      if (on) { it.tHi = nowUs >> 32; it.tLo = (uint32_t)nowUs; it.own = true; if (xQueueSend(rxQ, &it, 0) != pdTRUE) rxQDrop = rxQDrop + 1; }
       arbLost = false;
     }
     if (a & TWAI_ALERT_TX_FAILED) {
@@ -682,13 +687,13 @@ void canTask(void*) {
       twai_message_t m;
       taskENTER_CRITICAL(&txMux);
       if (txPendOn) {
-        if (arbLost && txTries < TX_MAX_TRIES) { txTries++; m = txPend; go = true; }
-        else { txPendOn = false; if (arbLost) txGaveUp++; else txFailErr++; }
+        if (arbLost && txTries < TX_MAX_TRIES) { txTries = txTries + 1; m = txPend; go = true; }
+        else { txPendOn = false; if (arbLost) txGaveUp = txGaveUp + 1; else txFailErr = txFailErr + 1; }
       }
       taskEXIT_CRITICAL(&txMux);
       arbLost = false;
       if (go) {
-        txRetries++;
+        txRetries = txRetries + 1;
         if (twai_transmit(&m, 0) != ESP_OK) { taskENTER_CRITICAL(&txMux); txPendOn = false; taskEXIT_CRITICAL(&txMux); }
       }
     }
@@ -698,7 +703,7 @@ void canTask(void*) {
         it.m = m; it.own = false;
         int64_t us = esp_timer_get_time();
         it.tHi = us >> 32; it.tLo = (uint32_t)us;
-        if (xQueueSend(rxQ, &it, 0) != pdTRUE) rxQDrop++;
+        if (xQueueSend(rxQ, &it, 0) != pdTRUE) rxQDrop = rxQDrop + 1;
       }
     }
     if (a & TWAI_ALERT_BUS_OFF) twai_initiate_recovery();
@@ -710,8 +715,13 @@ void canTask(void*) {
 // bus errors, it drops itself to listen-only and stays there until turned back on (Setup, Car connection).
 void busHealthTick(uint32_t now) {
   static uint32_t t = 0;
-  if (!canUp || cfg.demo || now - t < 1000) return;
+  if (cfg.demo || now - t < 1000) return;
   t = now;
+  if (!canUp) {                                             // didn't start (v38): try again every 5 s
+    static uint8_t n = 0;
+    if (++n >= 5) { n = 0; canUp = canStart(!cfg.canTx); }
+    return;
+  }
   twai_status_info_t st;
   if (twai_get_status_info(&st) != ESP_OK) return;
   busErrPs = st.bus_error_count - busErrLast;
@@ -1145,7 +1155,7 @@ void recRoom(int n) { if (capLen + n > (int)sizeof capBuf) recWrite(); }
 void recHead(uint8_t type, uint32_t t) { capBuf[capLen++] = type; memcpy(capBuf + capLen, &t, 4); capLen += 4; }
 
 void recFrame(const twai_message_t& m, int64_t us, bool own) {
-  if (!logF) return;
+  if (!logF || us < recT0) return;        // v38: a frame from just before Record would get a time ~12 h ahead
   bool ext = m.flags & TWAI_MSG_FLAG_EXTD;
   uint8_t n = min((int)m.data_length_code, 8);
   recRoom(18);
@@ -1183,8 +1193,6 @@ void recClock() {                        // ties the recording clock to wall-clo
   uint32_t a = timeSet ? tv.tv_sec : 0, b = tv.tv_usec;
   memcpy(capBuf + capLen, &a, 4); memcpy(capBuf + capLen + 4, &b, 4); capLen += 8;
 }
-
-void capStop() {}                        // raw capture is part of Record now
 
 void capTick(uint32_t now) {
   if (logF && now - capFlushAt > 1000) { recWrite(); if (logF) logF.flush(); capFlushAt = now; }
@@ -1257,12 +1265,12 @@ void canRx() {
     } else if (id == 0x190 && m.data_length_code >= 3) {     // b2: bit4 clutch pedal down, bit6 brake switch
       b190 = m.data[2]; b190T = now;
     } else if (id == 0x091 && m.data_length_code >= 6) {     // probable second yaw rate (flat when steering parked)
-      steerA = (m.data[4] << 8) | m.data[5]; steerAT = now;
+      yaw2Raw = (m.data[4] << 8) | m.data[5]; yaw2T = now;
     } else if (id == 0x080 && m.data_length_code >= 4) {     // steering wheel angle, ~70 Hz
-      steerB = (m.data[0] << 8) | m.data[1];                 // offset form, 0.1 deg/count, centre ~10078
+      steerRaw = (m.data[0] << 8) | m.data[1];               // offset form, 0.1 deg/count, centre ~10078
       float mag = (((m.data[2] & 0x7F) << 8) | m.data[3]) * (360.0f / 8192);   // signed form: b2 bit7 = right
       steerDeg = (m.data[2] & 0x80) ? -mag : mag;
-      steerBT = now;
+      steerT = now;
     } else if (id == 0x20F && m.data_length_code >= 2) {     // probable brake pressure
       brkP20F = (m.data[0] << 8) | m.data[1]; brkP20FT = now;
     } else if (id == 0x212 && m.data_length_code >= 8) {     // probable brake pressure; b4 bit 0 = TC on (v27)
@@ -1279,8 +1287,8 @@ void canRx() {
       fuelRaw = m.data[0]; fuelT = now;
     } else if (id == 0x364 && m.data_length_code >= 2) {     // MAP, kPa
       mapKpa = m.data[1] / 2.0f; mapT = now;
-    } else if (id == 0x073 && m.data_length_code >= 4) {     // probable sensor block: yaw?, lateral g?
-      raw073a = (m.data[0] << 8) | m.data[1]; raw073b = (m.data[2] << 8) | m.data[3]; raw073T = now;
+    } else if (id == 0x073 && m.data_length_code >= 2) {     // probable yaw rate
+      yawRaw = (m.data[0] << 8) | m.data[1]; yawT = now;
     }
     if (dgState == DG_WAIT && id == dgResp) { isoRx(m.data, m.data_length_code, now); continue; }
     if (id == 0x7E8 && (m.data[0] >> 4) == 0) {                   // single-frame live data reply
@@ -1427,7 +1435,8 @@ void tcTick(uint32_t now) {
                                                          // time; the ABS module takes ~6-7 s after start, about when the radio boots)
   if (state != S_RUN) runT = 0; else if (!runT) runT = now ? now : 1;
   if (tc212T && now - tc212T > 3000) tcAutoDone = false;
-  if (!tcAutoDone && tcrSt == TCR_IDLE && runT && now - runT > TC_AUTO_DELAY_MS && tcState() >= 0) {
+  if (!tcAutoDone && tcrSt == TCR_IDLE && runT && now - runT > TC_AUTO_DELAY_MS && tcState() >= 0 &&
+      job == J_NONE) {                                  // v38: reading codes just then: wait for it, don't skip this start
     tcAutoDone = true;
     if (cfg.tcAutoOff && tcState() == 1) tcRequest(false, true);
   }
@@ -1559,7 +1568,7 @@ void imuTick(uint32_t now) {
   float v[3] = {r[0] * S, r[1] * S, r[2] * S};
 
   // standstill with the engine running (or Zero pressed): average 2 s, level if it was steady
-  bool still = lvForce || (fresh(P_SPD, 500) && pv[P_SPD] < 0.3f && fresh(P_RPM, 500) && pv[P_RPM] >= 400);
+  bool still = lvForce || (fresh(P_SPD, 500) && pv[P_SPD] < 0.3f && fresh(P_RPM, 500) && pv[P_RPM] >= ENGINE_ON_RPM);
   if (still) {
     float mag = sqrtf(v[0] * v[0] + v[1] * v[1] + v[2] * v[2]);
     if (!lvN) { lvSum[0] = lvSum[1] = lvSum[2] = 0; lvMin = 9; lvMax = 0; }
@@ -1637,22 +1646,31 @@ void gearTick() {
 
 // ===================== upshift reminder (v36) =====================
 // Cruising in a gear when the next one up would still give at least cfg.upRpm (e.g. 4th at 2,750 ->
-// 5th at 2,210): after cfg.upSec of light pedal (above cfg.upPedalMin %, so coasting and engine braking
-// don't count, and under cfg.upPedal %, so climbing a hill doesn't) and steady speed (within +/- cfg.upMph
-// of where it started, same gear, clutch out), the strip blinks the tach and the next gear's dot together at
-// cfg.upHz and the page shows UPSHIFT. It stops when any of that stops being true: upshift, clutch in,
-// more pedal, speed change. Needs the pedal signal (0x0FD); not in Demo.
+// 5th at 2,210): after cfg.upSec of light pedal and steady speed (within +/- cfg.upMph of where it started,
+// same gear, clutch out), the strip blinks the tach and the next gear's dot together at cfg.upHz and the page
+// shows UPSHIFT. It stops on upshift, clutch in, a speed change, or when the pedal stays outside the limits.
+// Light pedal = between cfg.upPedalMin % (coasting and engine braking don't count) and cfg.upPedal % (climbing
+// doesn't either). On cruise control the pedal reads 0 (Dec 11 recording: 24 s at 73 mph, pedal 0, MAP 66-79),
+// so with the pedal below the floor the manifold pressure decides (v38): engine braking is under 30 kPa.
+// A pedal change shorter than UP_GRACE_MS doesn't restart the time. Needs the pedal signal (0x0FD); not in Demo.
+const uint32_t UP_GRACE_MS = 2000;
+const float    UP_MAP_LO = 35, UP_MAP_HI = 85;            // kPa: the engine is pulling / is climbing
+bool upLight(uint32_t now) {                              // light pedal, or cruise control holding the speed
+  if (pedalRaw > cfg.upPedal * 2) return false;
+  if (pedalRaw >= cfg.upPedalMin * 2) return true;
+  return mapT && now - mapT < 500 && mapKpa >= UP_MAP_LO && mapKpa <= UP_MAP_HI;
+}
 void upTick(uint32_t now) {
-  static uint32_t last = 0, t0 = 0;
+  static uint32_t last = 0, t0 = 0, lightT = 0;
   static float spd0 = 0;
   static int8_t g0 = -1;
   if (now - last < 100) return;                           // 10 Hz
   last = now;
   bool ok = cfg.upOn && !cfg.demo && !clutchIn && curGear >= 0 && curGear < 4 &&
             fresh(P_RPM, 1000) && pv[P_RPM] >= ENGINE_ON_RPM && fresh(P_SPD, 1000) &&
-            pedalT && now - pedalT < 500 && pedalRaw >= cfg.upPedalMin * 2 && pedalRaw <= cfg.upPedal * 2 &&
-            pv[P_SPD] * cfg.k[curGear + 1] >= cfg.upRpm;
-  if (!ok) { t0 = 0; upRemind = false; return; }
+            pedalT && now - pedalT < 500 && pv[P_SPD] * cfg.k[curGear + 1] >= cfg.upRpm;
+  if (ok && upLight(now)) lightT = now;
+  if (!ok || !lightT || now - lightT > UP_GRACE_MS) { t0 = 0; upRemind = false; return; }
   float spd = pv[P_SPD];
   if (!t0 || curGear != g0 || fabsf(spd - spd0) > cfg.upMph) { t0 = now; spd0 = spd; g0 = curGear; }
   bool on = now - t0 >= cfg.upSec * 1000UL;
@@ -1708,7 +1726,7 @@ void shFinish() {
   if (shWall) { struct tm tm; localtime_r(&shWall, &tm); strftime(slClock, sizeof slClock, "%Y-%m-%d %H:%M:%S", &tm); }
   else snprintf(slClock, sizeof slClock, "boot+%lus", (unsigned long)(shWallUp / 1000));
   shCount++;
-  driveShift(slDur, slDrop, slHeelToe);
+  if (slTo != slFrom) driveShift(slDur, slDrop, slHeelToe);   // v38: back into the same gear isn't a shift
   shWriteI = sdOk ? 0 : -1;
   Serial.printf("Shift %u-%u: clutch %.2f s, rpm -%.0f/s, peak throttle %.1f%%\n", slFrom, slTo, slDur, slDrop, slPeak);
 }
@@ -1779,8 +1797,8 @@ void shiftTick(uint32_t now) {
 }
 
 // ===================== drive summary =====================
-// A drive starts when the engine runs and ends after 2 min with the engine off, when the box goes
-// to sleep, or when a firmware update starts. Stats only count while the engine runs.
+// What starts and ends a drive: see driveTick (hand brake, or engine start / 2 min off without that signal).
+// The box going to sleep, a mode switch or a firmware update also ends one. Stats count while the engine runs.
 const int DRIVE_HIST = 10;
 const uint32_t DRIVE_END_MS = 120000;
 DriveSum dHist[DRIVE_HIST];
@@ -2218,7 +2236,7 @@ void stripTick(uint32_t now) {
       }
       // rev needle. Glide eases the 100 Hz rpm a little so it doesn't shimmer; snap uses it raw.
       rpmS = (cfg.motion == 1 && rpmS > 0) ? rpmS + (rpm - rpmS) * 0.35f : rpm;
-      if (rpm >= 400 && !upDark) {
+      if (rpm >= ENGINE_ON_RPM && !upDark) {
         float p = constrain(rpmToPos(rpmS), 0.0f, (float)(NUM_LEDS - 1));
         uint32_t c = two ? cfg.tachCol : 0xFFFFFF;
         band(p, cfg.tachW, (c >> 16 & 255) * bri, (c >> 8 & 255) * bri, (c & 255) * bri, two, holdT);
@@ -2279,7 +2297,7 @@ void openLog() {                         // starts a recording (.rec)
   logF = SD.open(logName, FILE_WRITE);
   if (!logF) { sdOk = false; logName[0] = 0; return; }
   recT0 = esp_timer_get_time(); capLen = 0; recFrames = 0;
-  lastFlush = logStart = capFlushAt = millis();
+  logStart = capFlushAt = millis();
   markN = 0;
   markPending = false;
   String h = "format=ESP-OBD recording 1\nfw=" FW_VERSION "\n";
@@ -2334,10 +2352,10 @@ void logTick(uint32_t now) {
   col(imuOk, ",%.3f", imuLat);
   col(ok(b190T), ",%.0f", (b190 >> 6) & 1);
   col(ok(b190T), ",%.0f", (b190 >> 4) & 1);  // clutch pedal down
-  col(ok(steerBT), ",%.1f", steerDeg);       // steering wheel angle, deg, + = left
-  col(ok(steerBT), ",%.0f", steerB);         // same, offset raw (0x080 b0-1)
-  col(ok(raw073T), ",%.0f", raw073a);        // yaw rate? (0x073 b0-1)
-  col(ok(steerAT), ",%.0f", steerA);         // second yaw rate? (0x091 b4-5)
+  col(ok(steerT), ",%.1f", steerDeg);        // steering wheel angle, deg, + = left
+  col(ok(steerT), ",%.0f", steerRaw);        // same, offset raw (0x080 b0-1)
+  col(ok(yawT), ",%.0f", yawRaw);            // yaw rate? (0x073 b0-1)
+  col(ok(yaw2T), ",%.0f", yaw2Raw);          // second yaw rate? (0x091 b4-5)
   col(ok(brkP20FT), ",%.0f", brkP20F);       // brake pressure? (0x20F b0-1)
   col(ok(brkP212T), ",%.0f", brkP212);       // brake pressure? (0x212 b6-7)
   col(ok(mapT), ",%.1f", mapKpa);            // MAP kPa (0x364 b1)
@@ -2367,7 +2385,7 @@ void exitRun() {
 // The fuel byte moves ~0.06 gal (~2 miles) per count, useless for one drive but fine over a tank: miles since the
 // last fill-up / gallons used since. A rise of FUEL_FILL_RISE counts from the lowest level since starts a new tank
 // (fill-up seen at key-on or with the engine running); Setup has an "I filled up" button for small top-offs.
-bool  fuelOk()         { return fuelT && millis() - fuelT < 3000 && fuelRaw >= 8; }
+bool  fuelOk()         { return fuelT && millis() - fuelT < 3000 && fuelRaw >= 1; }   // v38: was 8, which blanked the gauge under ~1.4 gal
 float fuelGal(int raw) { return constrain(FUEL_GAL_PER * raw + FUEL_GAL_OFS, 0.0f, TANK_GAL); }
 float tankUsed()       { return tank.startRaw > tank.lowRaw ? (tank.startRaw - tank.lowRaw) * FUEL_GAL_PER : 0; }
 float tankMpg()        { float u = tankUsed(); return (u >= 1.0f && tank.miles >= 20) ? tank.miles / u : 0; }   // 0 = too early
@@ -2398,7 +2416,7 @@ void tankTick(uint32_t now) {
   last = now;
   if (dt > 500) dt = 500;
   if (fresh(P_RPM, 1000) && pv[P_RPM] >= ENGINE_ON_RPM && fresh(P_SPD, 1000)) tank.miles += pv[P_SPD] * dt / 3600000.0f;
-  if (fuelOk() && now - fuelSince >= 2000) {             // 2 s of steady readings first (key-on settling)
+  if (fuelOk() && fuelRaw >= 8 && now - fuelSince >= 2000) {   // 2 s of steady readings first (key-on settling)
     if (!tank.startRaw) tankFill("first reading");
     else if (fuelRaw >= tank.lowRaw + FUEL_FILL_RISE) tankFill("level rose");
     else if (fuelRaw > tank.startRaw && tank.miles < 1.0f) { tank.startRaw = tank.lowRaw = fuelRaw; tankSave(); }   // still settling after a fill
@@ -2426,7 +2444,6 @@ void goSleep(bool peek) {
   driveEnd(millis(), "the box going to sleep");
   tankSave();
   closeLog();
-  capStop();
   strip.clear(); ledShow();
   delay(2);
   if (filesMode) {
@@ -2507,6 +2524,7 @@ void stateTick(uint32_t now) {
   }
 
   if (state == S_RUN || otaActive || job != J_NONE) return;
+  if (dlF && now - dlStartT < DL_HOLD_MS) return;                  // v38: finish a Bluetooth download first
   if (!wokeFromSleep && now - bootMs < BOOT_HOLD_MS) return;      // bench / OTA grace after power-on
   bool phone = lastStaSeen && now - lastStaSeen < 2000;              // phone on the hotspot
   uint32_t quiet = now - max(lastRxFrame, bootMs);
@@ -2673,9 +2691,9 @@ void blePutLive(uint32_t now) {
   b[n++] = state;
   b[n++] = tState;
   b[n++] = dtcCnt;
-  bool milKnown = fresh(P_MON, 10000);
+  bool milKnown = fresh(P_MON, 10000);   // bit 5 = brake/clutch switch frame seen (v38; was raw capture)
   uint16_t fl = (milOn && milKnown ? 1 : 0) | (milKnown << 1) | (canListen << 2) | (otherTool() << 3) |
-                (bcRpmFresh() << 4) | ((capF ? 1 : 0) << 5) | (sdOk << 6) | (imuOk << 7) | (cfg.demo << 8) |
+                (bcRpmFresh() << 4) | (brakeKnown() << 5) | (sdOk << 6) | (imuOk << 7) | (cfg.demo << 8) |
                 (cfg.night << 9) | (timeSet << 10) | ((job != J_NONE) << 11) | ((logF ? 1 : 0) << 12) |
                 (clutchIn << 13) | (brakeOn() << 14) | (gCar << 15);
   b[n++] = fl & 255; b[n++] = fl >> 8;
@@ -2750,6 +2768,7 @@ void reply(int code, const char* type, const String& body) {
 
 void handleCfg()  { reply(200, "application/json", cfgJson()); }
 void handleZero() {                     // trims the car's own g signals (0x090) and levels the IMU
+  if (fresh(P_SPD, 1000) && pv[P_SPD] > 0.5f) { reply(409, "text/plain", "Stop the car first, on level ground"); return; }
   bool car = carGFresh();
   if (car) { cfg.accTrim = accCarRaw; cfg.accTrimLat = accLatRaw; saveCfg(); }
   if (imuOk) startZero();
@@ -2775,9 +2794,9 @@ void handleTime() {
 // WiFi page: one-line status
 void handleStatus() {
   char b[460];
-  snprintf(b, sizeof b, "{\"fw\":\"%s\",\"st\":\"%s\",\"sd\":%d,\"log\":\"%s\",\"cap\":%d,\"tx\":%d,\"lo\":%d,"
+  snprintf(b, sizeof b, "{\"fw\":\"%s\",\"st\":\"%s\",\"sd\":%d,\"log\":\"%s\",\"tx\":%d,\"lo\":%d,"
            "\"ble\":%d,\"bleOn\":%d,\"blerr\":\"%s\",\"cli\":%d,\"fps\":%lu,\"demo\":%d,\"files\":%d,\"auto\":%d,\"left\":%lu,\"heap\":%u}",
-           FW_VERSION, STATE_NAME[state], sdOk, logName[0] ? logName + 1 : "", capF ? 1 : 0, cfg.canTx, canListen,
+           FW_VERSION, STATE_NAME[state], sdOk, logName[0] ? logName + 1 : "", cfg.canTx, canListen,
            bleConn != 0xFFFF, bleOn, bleErr, WiFi.softAPgetStationNum(), (unsigned long)busFps, cfg.demo,
            filesMode, filesAuto, (unsigned long)(FILES_IDLE_MS - min(FILES_IDLE_MS, millis() - lastWebReq)) / 1000,
            (unsigned)ESP.getFreeHeap());
@@ -2796,7 +2815,7 @@ void handleFwUpload() {
     fwOk = false; fwErr = "";
     driveEnd(millis(), "a firmware update");
     otaActive = true;
-    closeLog(); capStop();
+    closeLog();
     strip.clear(); ledShow();
     Serial.printf("Firmware upload: %s\n", u.filename.c_str());
     if (!Update.begin(UPDATE_SIZE_UNKNOWN, U_FLASH)) fwErr = Update.errorString();
@@ -2807,6 +2826,8 @@ void handleFwUpload() {
   } else if (u.status == UPLOAD_FILE_ABORTED) {
     Update.abort();
     fwErr = "Upload cut off";
+    otaActive = false;                    // v38: handleFwDone never runs after a cut-off upload; without this the box
+                                          // stayed frozen (no CAN, no strip) and never slept until a power cycle
   }
 }
 
@@ -2865,6 +2886,7 @@ void handleSave() {
   cfg.upMph    = argInt("upMph", 1, 30, cfg.upMph);
   cfg.upHz     = argInt("upHz", 1, 5, cfg.upHz);
   cfg.upPedalMin = argInt("upPedalMin", 0, 50, cfg.upPedalMin);
+  if (cfg.upPedal < cfg.upPedalMin + 5) cfg.upPedal = cfg.upPedalMin + 5;   // else it could never remind
   for (int n = 0; n < 2; n++) {                  // colors as "#rrggbb" (or "rrggbb")
     const char* key = n ? "gearCol" : "tachCol";
     if (!hasA(key)) continue;
@@ -2891,6 +2913,10 @@ void handleSave() {
   uint8_t wasDemo = cfg.demo;
   cfg.demo = argInt("demo", 0, 1, cfg.demo);
   if (wasDemo && !cfg.demo) {                    // back to the real car
+    timersReset();                               // v38: Demo's 0-60 isn't a real best
+    if (canListen != !cfg.canTx) {               // v38: Transmit was changed while Demo was on
+      canStop(); canUp = canStart(!cfg.canTx); canMsg[0] = 0;
+    }
     closeLog();
     memset(pt, 0, sizeof pt);
     milOn = false; dtcCnt = 0;
@@ -2910,7 +2936,7 @@ void handleLogs() {
   String j = "{\"sd\":1,\"totalMB\":" + String((uint32_t)(SD.totalBytes() / 1048576)) +
              ",\"usedMB\":" + String((uint32_t)(SD.usedBytes() / 1048576)) +
              ",\"cur\":\"" + String(logName[0] ? logName + 1 : "") +
-             "\",\"capf\":\"" + String(capName[0] ? capName + 1 : "") + "\",\"files\":[";
+             "\",\"files\":[";
   File root = SD.open("/");
   bool first = true;
   for (File f = root.openNextFile(); f; f = root.openNextFile()) {
@@ -2942,7 +2968,7 @@ void handleDownload() {
 void handleDelete() {
   String f = argA("f");
   if (!sdOk || !safeName(f)) { reply(400, "text/plain", "Bad file name"); return; }
-  if ((logF && f == String(logName + 1)) || (capF && f == String(capName + 1))) {
+  if (logF && f == String(logName + 1)) {
     reply(409, "text/plain", "That file is recording"); return;
   }
   if (dlF && !strcmp(dlF.name(), f.c_str())) dlF.close();
@@ -2953,6 +2979,7 @@ void handleDelete() {
 // Bluetooth download (v28). /get?f=<name>&off=<n>: send the file from byte n as kind-5 messages
 // ([u32 offset][data]); the page resumes from where it got to if the link drops. /get?stop=1 cancels.
 void handleGet() {
+  if (!bleReq) { reply(400, "text/plain", "Bluetooth only: use /dl on WiFi"); return; }   // nothing would send or close it
   if (hasA("stop")) { if (dlF) dlF.close(); reply(200, "text/plain", "ok"); return; }
   String f = argA("f");
   if (!sdMount() || !safeName(f)) { reply(400, "text/plain", "Bad file name"); return; }
@@ -2963,6 +2990,7 @@ void handleGet() {
   dlSize = dlF.size();
   dlOff = min((uint32_t)max(0L, argA("off").toInt()), dlSize);
   dlF.seek(dlOff);
+  dlStartT = millis();
   reply(200, "application/json", "{\"f\":\"" + f + "\",\"size\":" + String(dlSize) + ",\"off\":" + String(dlOff) + "}");
 }
 
@@ -3004,7 +3032,7 @@ void handleMark() {
 void handleDtc() {
   if (hasA("read")) dgStart(false);
   if (hasA("clear")) dgStart(true);
-  char b[900];
+  char b[960];
   const char* mil = fresh(P_MON, 10000) ? (milOn ? "1" : "0") : "null";
   snprintf(b, sizeof b, "{\"busy\":%d,\"stored\":%s,\"pending\":%s,\"perm\":%s,\"msg\":\"%s\",\"mil\":%s,\"n\":%d}",
            job == J_OBD, dgList[0], dgList[1], dgList[2], dgMsg, mil, dtcCnt);
@@ -3024,7 +3052,7 @@ void handleMods() {
       modsRun();
     }
   }
-  char prog[48] = "";
+  char prog[64] = "";
   if (job == J_SCAN) {
     if (scanPhase == 0) strcpy(prog, "Listening to the bus");
     else if (scanPhase == 1) snprintf(prog, sizeof prog, "Checking %03X, %d found", scanId, modN);
@@ -3050,8 +3078,11 @@ void handleMods() {
 
 void handleCanIds() {
   uint32_t now = millis();
-  if (now - idViewAt > 3000) idN = 0;                      // page just opened: start fresh
-  idViewAt = now;
+  bool sum = hasA("sum");                                  // v38: only the bus health line, no ID list (2.6 KB a second)
+  if (!sum) {
+    if (now - idViewAt > 3000) idN = 0;                    // page just opened: start fresh
+    idViewAt = now;
+  }
   twai_status_info_t st = {};
   if (canUp) twai_get_status_info(&st);
   String j = "{\"fps\":" + String(busFps) + ",\"drop\":" + String(st.rx_missed_count + st.rx_overrun_count + rxQDrop) +
@@ -3063,7 +3094,7 @@ void handleCanIds() {
              ",\"berr\":" + String(busErrPs) + ",\"tec\":" + String(canTec) + ",\"rec\":" + String(canRec) +
              ",\"cmsg\":\"" + canMsg + "\",\"ids\":[";
   char b[64];
-  for (int k = 0; k < idN; k++) {
+  for (int k = 0; !sum && k < idN; k++) {
     IdStat& s = ids[k];
     char hex[17];
     for (int i = 0; i < 8; i++) sprintf(hex + i * 2, "%02X", i < s.dlc ? s.d[i] : 0);
@@ -3076,10 +3107,6 @@ void handleCanIds() {
   reply(200, "application/json", j);
 }
 
-void handleCap() {                       // old page: raw capture is part of Record now
-  reply(410, "text/plain", "Raw capture is part of Record now");
-}
-
 // Bench-only wiring check: box unplugged from the car (refuses if it hears any traffic).
 // 1) TX/RX orientation, without driving either pin.  2) Loopback through the transceiver.
 void handleSelfTest() {
@@ -3089,7 +3116,7 @@ void handleSelfTest() {
     reply(200, "application/json", b);
   };
   if (cfg.demo) { done(false, "", 0, "Turn off Demo data first."); return; }
-  if (jobBusy() || capF) { done(false, "", 0, "Stop the capture or diag job first."); return; }
+  if (jobBusy()) { done(false, "", 0, "Wait for the code read or module scan to finish."); return; }
   if (lastRxFrame && millis() - lastRxFrame < 3000) {
     done(false, "", 0, "Heard bus traffic. Unplug from the car and power it on the bench."); return;
   }
@@ -3143,11 +3170,11 @@ void handleSelfTest() {
   }
 }
 
-// Bluetooth requests: everything the full page needs. Files and firmware stay on WiFi.
+// Requests the Bluetooth page can make (the WiFi server answers them too). Firmware updates stay on WiFi.
 const Route BLE_ROUTES[] = {
   {"/cfg", handleCfg}, {"/save", handleSave}, {"/zero", handleZero}, {"/t0", handleT0},
   {"/log", handleLogCmd}, {"/mark", handleMark}, {"/dtc", handleDtc}, {"/mods", handleMods},
-  {"/canids", handleCanIds}, {"/cap", handleCap}, {"/selftest", handleSelfTest}, {"/time", handleTime},
+  {"/canids", handleCanIds}, {"/selftest", handleSelfTest}, {"/time", handleTime},
   {"/shift", handleShift}, {"/drives", handleDrives}, {"/files", handleFiles},
   {"/tc", handleTc}, {"/logs", handleLogs}, {"/del", handleDelete}, {"/get", handleGet}, {"/tank", handleTank},
 };

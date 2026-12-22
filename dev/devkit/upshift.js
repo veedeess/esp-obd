@@ -31,7 +31,7 @@ let bad = 0; const ok = (c, m) => { console.log((c ? 'PASS ' : 'FAIL ') + m); if
 
   // settings: filled from /cfg, a change posts /save
   await p.click('nav button[data-tab=setup]');
-  await p.evaluate(() => { document.querySelector('details[data-sec=look]').open = true; });
+  await p.evaluate(() => { document.querySelector('details[data-sec=look]').open = document.querySelector('details[data-grp=up]').open = true; });
   await p.waitForTimeout(500);
   const v = await p.evaluate(() => ['upOn', 'upRpm', 'upSec', 'upPedalMin', 'upPedal', 'upMph', 'upHz'].map(k => {
     const e = document.querySelector(`[data-k=${k}]`); return e.type === 'checkbox' ? e.checked : e.value; }));

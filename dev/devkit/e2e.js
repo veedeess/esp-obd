@@ -25,11 +25,11 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
     const fl = await p.evaluate(() => FAKEBOX.log.slice());
     check(fl.some(x => x.startsWith('/time?t=')) && fl.includes('/cfg'), `[${mtu}] sent /time and /cfg: ${fl.slice(0, 3).join(' ')}`);
     const d = await p.evaluate(() => ({ rpm: D.rpm, px: (D.px || '').length, ect: D.ect, shift: document.querySelector('[data-k=shift]').value, log: D.log, fw: D.fw }));
-    check(d.rpm > 500 && d.px === 480 && d.ect === 196 && d.shift === '6200' && d.fw === '2026-11-30 v9', `[${mtu}] data ${JSON.stringify(d)}`);
+    check(d.rpm > 500 && d.px === 480 && d.ect === 196 && d.shift === '6200' && / v\d+$/.test(d.fw), `[${mtu}] data ${JSON.stringify(d)}`);
     if (mtu === 517) await p.screenshot({ path: (process.env.OUT || '/tmp') + '/' + 'gauges.png' });
     // codes
     await p.click('nav button[data-tab=setup]');
-    await p.evaluate(() => { document.querySelector('details[data-sec=codes]').open = true; });
+    await p.evaluate(() => { document.querySelector('details[data-sec=codes]').open = document.querySelector('details[data-grp=mods]').open = true; });
     await sleep(800);
     await p.click('#readDtc');
     await p.waitForFunction(() => /P0133/.test(document.querySelector('#dtcOut').textContent), null, { timeout: 6000 }).catch(() => {});
@@ -38,7 +38,7 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
     await p.waitForFunction(() => /Found 5/.test(document.querySelector('#modInfo').textContent), null, { timeout: 12000 }).catch(() => {});
     check(/Found 5/.test(await p.$eval('#modInfo', e => e.textContent)), `[${mtu}] module scan: ${await p.$eval('#modInfo', e => e.textContent)}`);
     // recording, files and car connection groups (Setup)
-    await p.evaluate(() => ['rec', 'files', 'car'].forEach(s => { document.querySelector(`details[data-sec=${s}]`).open = true; }));
+    await p.evaluate(() => ['[data-sec=rec]', '[data-sec=files]', '[data-grp=fw]', '[data-sec=car]', '[data-grp=ids]'].forEach(s => { document.querySelector('details' + s).open = true; }));
     await sleep(1800);
     const ids = await p.$$eval('#ids .idrow', e => e.length);
     check(ids === 24, `[${mtu}] CAN IDs listed: ${ids}`);
@@ -54,7 +54,7 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
     if (mtu === 517) await p.screenshot({ path: (process.env.OUT || '/tmp') + '/' + 'setup.png', fullPage: true });
     // setup save
     await p.click('nav button[data-tab=setup]');
-    await p.evaluate(() => document.querySelectorAll('details.sec').forEach(d => d.open = true));
+    await p.evaluate(() => document.querySelectorAll('details.sec, details.grp').forEach(d => d.open = true));
     await p.fill('[data-k=shift]', '6100'); await p.dispatchEvent('[data-k=shift]', 'change');
     await sleep(500);
     check((await p.evaluate(() => FAKEBOX.log)).includes('/save?shift=6100') && (await p.evaluate(() => C.shift)) === 6100, `[${mtu}] save shift`);
@@ -92,4 +92,5 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
   check(sw, 'service worker registered');
   await br.close();
   console.log(fails.length ? `${fails.length} FAILED` : 'ALL PASSED');
+  process.exit(fails.length ? 1 : 0);
 })();

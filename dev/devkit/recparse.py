@@ -9,6 +9,7 @@ def parse(fn):
     while i < len(b):
         if i + 5 > len(b): break
         ty = b[i]; t = struct.unpack_from('<I', b, i+1)[0]; i += 5
+        if t > 0xF0000000: t -= 1 << 32      # frame queued just before Record (firmware before v38): small negative time
         if ty in (1, 3):
             if i + 3 > len(b): break
             fid, dlc = struct.unpack_from('<HB', b, i); i += 3

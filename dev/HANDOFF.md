@@ -1,14 +1,14 @@
 # ESP-OBD — developer handoff (read this first in a new chat)
 
 Everything a new chat needs to keep building ESP-OBD exactly like the previous one. Kept current
-with every revision. Last updated: 2026-12-17, firmware v37, page v27.
+with every revision. Last updated: 2026-12-22, firmware v38, page v28.
 
 ## Current versions
 | Piece | Version | Where |
 |---|---|---|
-| Firmware | v37, `FW_VERSION "2026-12-17 v37"`, `CFG_VER 10` | project doc `ESP-OBD_v37.ino` |
+| Firmware | v38, `FW_VERSION "2026-12-22 v38"`, `CFG_VER 11` | project doc `ESP-OBD_v38.ino` |
 | WiFi files page | webpage.h v12 | project doc `webpage.h` |
-| Phone gauge page | v27, `PAGE_VER '2026-12-17 v27'`, sw.js `CACHE 'esp-obd-v13'` | GitHub `veedeess/esp-obd` (GitHub Pages) |
+| Phone gauge page | v28, `PAGE_VER '2026-12-22 v28'`, sw.js `CACHE 'esp-obd-v14'` | GitHub `veedeess/esp-obd` (GitHub Pages) |
 | Dev kit | this doc + the repo's `dev/devkit/` | repo only since Dec 4 (the project's old `devkit/*` copies are no longer updated) |
 | Preview artifact | page + fake box | the user's published artifact titled "ESP-OBD" (find it with list_artifacts; republish to it, only when the user asks) |
 
@@ -46,9 +46,11 @@ and `esp-obd-production-pcb.md` (future C5 hardware; the user will not change th
 ## Per-revision workflow
 1. Firmware: `mkdir R/ESP-OBD_vN`, copy previous `.ino` (renamed) + `webpage.h`, bump `FW_VERSION`, edit.
 2. Build: `devkit/build.sh R/ESP-OBD_vN outN`, run from the build folder (first run `devkit/setup_build.sh` there in a
-   fresh workspace; both default to the current folder, or set `BASE`).
+   fresh workspace; both default to the current folder, or set `BASE`). It prints compiler warnings that point at the
+   sketch: read them (the full output is in `outN.log`). They were hidden before v38, and one was a real overflow.
 3. Page (if needed): edit `index.html` in the repo clone (single file, all JS inline), bump `PAGE_VER` and the
-   sw.js `CACHE` name, update `fakebox.js` for any protocol change, update test expectations.
+   sw.js `CACHE` name, update `fakebox.js` (`FW` string, `/cfg` keys, packets, strip drawing) and test expectations.
+   When the page needs a newer box firmware, bump `FW_WANT`: Setup then shows one note on an older box.
 4. Test: `devkit/run_tests.sh <repo dir> <path to webpage.h>` (needs "ALL TESTS PASSED"); look at screenshots
    in `$OUT` (default /tmp/espobd-shots) for layout.
 5. Before syncing, `git pull` the repo and refresh the kit's `docs/fiesta-hs-can-signals.md` from the project doc
@@ -59,7 +61,7 @@ and `esp-obd-production-pcb.md` (future C5 hardware; the user will not change th
    to sync if that fails). Then push page + `dev/` together: `git add -A && git commit`
    `&& git -c push.negotiate=true push`.
 6. Preview (only when the user asks): `devkit/build_preview.py <repo> devkit/fakebox.js esp-obd-preview.html`, publish
-   with Artifact to the URL above.
+   to the user's "ESP-OBD" artifact (see the table above).
 7. GitHub Release: pushing the sync (step 5) with a new `dev/firmware/version.txt` (sync_dev.sh writes it from
    `FW_VERSION`) makes `.github/workflows/release.yml` build the repo copy (placeholder password/PIN) and publish
    release `vN` with the `.bin` + README.txt. Nothing to do by hand; see "How to publish" in `dev/README.md`. From
@@ -93,7 +95,7 @@ I2C GPIO6/7 (mounted on a sloped panel, auto-leveled); SD SPI CS3 MOSI20 SCK8 MI
 status LED GPIO2 active-LOW. 12 V from DLC pin 16 via buck feeds board + strip (strip is always powered:
 parasitic draw is a known limit; the user's answer is the future C5 board). UltraGauge shares the bus on a splitter.
 
-## Firmware architecture (v37)
+## Firmware architecture (v38)
 - **Two boot modes** (BLE + WiFi don't fit in the C3's RAM together): Bluetooth mode (normal, ~80 KB free) and
   Files mode (hotspot ESP-OBD + web server + ArduinoOTA, BLE off, ~77 KB free). Switch via BLE route `/files`
   (RTC_NOINIT `bootMark`, software restart, phone clock kept). Back to BT when the phone leaves the WiFi (20 s),
@@ -128,31 +130,37 @@ parasitic draw is a known limit; the user's answer is the future C5 board). Ultr
   "TC off sent" / "TC confirmed off" / "TC request not accepted" go in the recording. `cfg.tcAutoOff` (Setup
   "Turn TC off at every start", default 0): decided once per key cycle, 8 s (`TC_AUTO_DELAY_MS`, v29) after RUN
   with TC status known; key
-  cycle = 0x212 stale 3 s. Untested in the car as of v27.
+  cycle = 0x212 stale 3 s. If a code read is running at that moment it waits for it (v38). Works in the car (see the v29 delay note below).
 - **Engine off / sleep (v26)**: engine on = rpm >= 500 (`ENGINE_ON_RPM`). Under it for 10 s (`RUN_EXIT_MS`) = engine
   off: ALL polling stops (no idle RPM/MIL polling any more; code read/clear jobs still run). Sleep: 30 s of bus
   silence -> deep sleep, wake on CAN (as before). Also engine off 2 min (`ENGINE_OFF_SLEEP_MS`, counted from the
   last rpm >= 500 or from boot) -> deep sleep even if the bus is awake: then a "peek" sleep, timer wake every
   20 s (`PEEK_MS`, RTC `peekMark`). `peekBoot()` runs first in setup(): listen-only up to 600 ms for 0x201;
   rpm >= 500 -> normal boot; bus quiet -> normal CAN-wake sleep; bus awake, engine off -> peek again. BLE/WiFi/SD/strip
-  never start for a peek. Holds: 5 min after power-on, phone on the hotspot, a diag job running.
-- **Fuel (v32)**: 0x430 b0 (`fuelRaw`, fresh 3 s, readings under 8 ignored). Gallons = 0.0585 x raw + 0.89, capped at
+  never start for a peek. Holds: 5 min after power-on, phone on the hotspot, a diag job running, a Bluetooth
+  download in progress (v38, 30 min at most).
+- **Fuel (v32)**: 0x430 b0 (`fuelRaw`, fresh 3 s; 0 = no reading, and tank tracking ignores readings under 8). Gallons = 0.0585 x raw + 0.89, capped at
   12.4 (`FUEL_GAL_PER/OFS`, `TANK_GAL`; receipt-confirmed in v33: 10.58 gal over 181 counts), % = gal / 12.4. Low at
   raw <= 18 (`FUEL_LOW_RAW`, ~2 gal; the car's light was on at 16). Tank (`struct Tank`, NVS "tank"): `startRaw`,
   `lowRaw` (lowest since), `miles` (speed integrated with the engine on), `lastMpg`. Fill-up = level 15+ counts
   (`FUEL_FILL_RISE`) above `lowRaw` after 2 s of steady readings, or `/tank?fill=1`; within the first mile a higher
   level raises `startRaw` (cluster still settling). mpg = miles / ((start - low) x 0.0585), shown after 20 mi and 1
   gal; range = gallons left x (this tank's mpg, else last tank's). Saved every mile, on fill/new low and at sleep.
-- **Upshift reminder (v36)**: `upTick()` 10 Hz. Gear 1-4 known, clutch out, engine running, pedal (0x0FD, fresh
-  500 ms) between `cfg.upPedalMin` (v37, default 5) and `cfg.upPedal` %, and speed x `cfg.k[gear+1]` >= `cfg.upRpm` (next gear's rpm). Window restarts on a
-  gear change or when speed leaves +/- `cfg.upMph` of its start; after `cfg.upSec` s `upRemind` = true (recording
-  note on each start). stripTick: tach band and the next gear's dot skip drawing on the off half of each blink
-  (`cfg.upHz` flashes/s, shared clock); that dot shows even with dots off. Live byte 67 bit 0, CSV `upshift`.
-  Defaults on, 2200 rpm, 20 s, 30 %, 5 mph, 2 Hz (Config fields appended, no CFG_VER bump). Not in Demo.
+- **Upshift reminder (v36)**: `upTick()` 10 Hz. Gear 1-4 known, clutch out, engine running, light pedal (`upLight()`),
+  and speed x `cfg.k[gear+1]` >= `cfg.upRpm` (next gear's rpm). Light pedal = 0x0FD (fresh 500 ms) between
+  `cfg.upPedalMin` and `cfg.upPedal` %, or pedal under the floor with MAP 35-85 kPa = cruise control holding the
+  speed (v38; engine braking reads 19-29 kPa, cruise control at 73 mph 66-79, full throttle ~97). A pedal change
+  under 2 s (`UP_GRACE_MS`) doesn't restart the time. Window restarts on a gear change or when speed leaves
+  +/- `cfg.upMph` of its start; after `cfg.upSec` s `upRemind` = true (recording note on each start). stripTick: tach
+  band and the next gear's dot skip drawing on the off half of each blink (`cfg.upHz` flashes/s, shared clock); that
+  dot shows even with dots off. Live byte 67 bit 0, CSV `upshift`. Defaults on, 2200 rpm, 20 s, 5-30 %, 5 mph, 2 Hz.
+  `/save` keeps `upPedal` at least 5 above `upPedalMin`. Not in Demo.
 - **Freshness**: `fresh(i)` with no age = 2 s (`FRESH_MS`), except volts = 8 s (`FRESH_VOLT_MS`, v25). Used by
   the live packet and the CSV rows, so both follow it. Explicit ages (`fresh(i, 500)` etc.) are unchanged.
-- **Settings**: `struct Config` saved as bytes in NVS. Append new fields at the end (older saves load with
-  defaults). Bump `CFG_VER` only when a migration must change saved values, and add the step in `loadCfg()`.
+- **Settings**: `struct Config` saved as bytes in NVS. Append new fields at the end, and **for every new field bump
+  `CFG_VER` and set its default in the `loadCfg()` step for the older version**. The struct's padding bytes are saved
+  too, so a new field can land on a byte an older save already filled with 0 (v36/v37: `upOn` and `upPedalMin` came
+  up as 0 after an update; v38 migrates them). A `static_assert` on the size is the reminder.
 
 ## Bluetooth protocol
 Each notification carries at most 240 bytes after the header (`BLE_FRAG`, v30; full-MTU 514-byte pieces seemed
@@ -163,15 +171,16 @@ Notifications on BLE_TX: `[kind][flags][payload]`, flags 0x40 first / 0x80 last 
 Kinds: 1 live (binary, 20 Hz), 2 strip pixels (RGB x NUM_LEDS = 240 bytes at 80; the page counts LEDs from the length), 3 reply `"<id> <code> <body>"`, 4 info JSON (1 Hz),
 5 file data for a download (v28): `[u32 offset][data]`.
 Requests written to BLE_RX: `"<id> <path>?<query>"`. Routes (also served over WiFi): `/cfg /save /zero /t0 /log
-/mark /dtc /mods /canids /cap /selftest /time /shift /drives /files /tc /logs /del /get /tank`. The page's `BLE_API` set must list them.
+/mark /dtc /mods /canids /selftest /time /shift /drives /files /tc /logs /del /get /tank`. The page's `BLE_API` set must list them.
+`/canids?sum=1` (v38) leaves the ID list out (0.2 KB instead of ~2.6 KB): only the bus health.
 WiFi-only: `/ /status /bt /fw /dl`.
 
-Live packet (little-endian, int16 0x8000 = no value), 64 bytes:
+Live packet (little-endian, int16 0x8000 = no value), 68 bytes:
 - bytes 0-51, 26 int16 (value x scale): rpm 1, mph 10, ect 1, iat 1, adv 10, tps 1, load 1, volt 100, stft 10,
   ltft 10, lon_g 1000, lat_g 1000, t30 100, t60 100, best60 100, t8 100, trap8 1, r35 100, r57 100, b60ft 1,
   b60s 100, sun 10, dim 100, log_s 1, fps 1, bus_err 1
 - 52 gear i8 (0 unknown), 53 state, 54 timer state, 55 DTC count, 56-57 flags u16
-  (bit 0 MIL, 1 MIL known, 2 listen-only, 3 other tool, 4 rpm broadcast fresh, 5 cap, 6 SD, 7 IMU, 8 demo,
+  (bit 0 MIL, 1 MIL known, 2 listen-only, 3 other tool, 4 rpm broadcast fresh, 5 brake/clutch switch signal seen (v38), 6 SD, 7 IMU, 8 demo,
   9 night, 10 clock set, 11 diag job, 12 recording, 13 clutch in, 14 brake, 15 G from car sensor)
 - 58 shift count u8, 59-60 MAP kPa x10 (v24), 61-62 brake pressure raw (v24; page shows /100 as "bar", unverified)
 - 63 traction control (v27): bits 0-1 TC (0 unknown, 1 off, 2 on), bits 2-3 request (1 sending, 2 confirmed,
@@ -189,9 +198,11 @@ CSV columns (v24): `ms,rpm,mph,coolant_F,iat_F,adv_deg,tps_pct,load_pct,volts,st
 mark,fl_mph,fr_mph,rl_mph,rr_mph,pedal_pct,gear_pcm,acc_car_lon,acc_car_lat,imu_lon,imu_lat,brake,clutch,
 steer_deg,steer_raw,yaw_raw,yaw2_raw,brkp_20f,brkp_212,map_kpa,tc_on,hand_brake,fuel_raw,fuel_pct,fuel_gal,upshift` (tc_on v27,
 hand_brake v30, fuel v32, upshift v36). New columns go at the end.
+Before v38 a few frames queued just before Record have a time that wrapped to ~42,949 s: `recparse.py` turns those
+into small negative times. v38 leaves them out. Volts have two decimals since v38.
 
 ## Phone page notes
-- Gauges canvas: 320 x 300 virtual px, uppercase 5x7 font only (digits, A-Z, `- . % / °`). Row 4: MAP (kPa +
+- Gauges canvas: 320 x 360 virtual px, uppercase 5x7 font only (digits, A-Z, `- . % / °`). Row 4: MAP (kPa +
   vacuum inHg vs outside pressure learned at key-on engine-off, stored in localStorage) and BRAKE pressure tile.
 - Gauge looks (v19, page only, localStorage `espobd.theme`): `lcd` = the 8-bit panel above (#lcd, 20 Hz
   interval); `analog` and `vfd` draw on #tcv (360 x 580 virtual px) from a requestAnimationFrame loop (`tFrame`).
@@ -201,33 +212,51 @@ hand_brake v30, fuel v32, upshift v36). New columns go at the end.
   marker at the shift point), speedo 0-140 with km/h ring, VAC inHg + VOLTS dials, COOLANT/INTAKE/IGN ADV half
   dials, THR/BRK edgewise bars, CHECK/BRAKE/SHIFT lamps; gear window inverts white at the shift point.
   Retro VFD: 40-segment swoosh tach (200 rpm each, amber from 6500, 1.2 s peak hold, afterglow, flashes amber
-  at the shift point), big MPH, gear box (lit amber at shift), CHECK/BRAKE/SHIFT/LISTEN words, 7 bar graphs
-  (COOL IAT VOLT ADV THR VAC BRK). Polled values with Transmit off show NO TX, never stale numbers. Setup >
-  Gauge look picker, or swipe sideways on the gauges. Colorblind rule: every state has a word or shape too.
+  at the shift point), big MPH, gear box (lit amber at shift), CHECK/BRAKE/SHIFT/LISTEN words, 8 bar graphs
+  (COOL IAT VOLT ADV THR VAC BRK FUEL). Polled values with Transmit off show NO TX, never stale numbers. The picker is at the top of
+  Setup > Gauge look & shift light, or swipe sideways on the gauges. Colorblind rule: every state has a word or shape too.
 - TC (v20): Gauges tab bar "Traction control ON/OFF" + Turn TC off/on button (v27 firmware only); TC OFF tag on the
-  8-bit panel (RPM box), lamp on Analog, telltale on Retro VFD. Setup > Traction control has the auto-off checkbox.
+  8-bit panel (RPM box), lamp on Analog, telltale on Retro VFD. The auto-off checkbox is at the top of Setup > Car setup.
 - Fuel (v24): 8-bit panel has a 5th row (FUEL, full width: 16-cell E-F bar, %, gallons top right, amber LOW FUEL tag;
   panel is now 320 x 360). Analog: FUEL edgewise bar between speedo and VAC/VOLTS (amber when low) + LOW FUEL lamp
   under BRAKE. Retro VFD: 8th bar FUEL (bars pitch 43, all slabs amber when low) + LOW FUEL telltale (`VTT` entries
   take an optional text scale). Line under the gauges (`#fuelBar`): gallons, mpg (or last tank's), range.
   Setup > Car setup > Fuel: tank text (`fillTank()`) and a two-tap "I filled up" (`/tank?fill=1`).
 - Upshift reminder (v26): UPSHIFT blinks (same rate as the strip, `upBlinkOn()`) as an amber tag in the 8-bit RPM
-  box (takes turns with TC OFF), in the Analog tach's SHIFT lamp, and as a Retro VFD telltale (16, 90). Settings at
-  the end of Setup > Gauge look & shift light ("Upshift reminder" subsection). Test: `devkit/upshift.js`.
+  box (takes turns with TC OFF), in the Analog tach's SHIFT lamp, and as a Retro VFD telltale (16, 90). Settings in
+  Setup > Gauge look & shift light > Upshift reminder. Test: `devkit/upshift.js`.
 - Strip button in the header shows only while connected (no room next to Connect).
 - Layout (v21, user's design): status line on its own full-width row under the header buttons (never clipped).
   Tabs: Gauges | G-meter | Drives | Setup. Setup groups, in the user's order: Recording, Files & firmware,
-  Car connection (Transmit, bus health, self-test, live IDs), Gauge look & shift light, Car setup (Gears, Motion
-  sensor, Traction control), Check engine & modules, Bench & system. Live parts (ID poll, file list, codes) run
-  only while their group is open (`secOn()`, `setupSecs()`). Explainers are `.help` elements hidden behind
-  `.qbtn` "?" buttons (`data-q` = the explainer's id). CEL badge on the Setup tab and the codes group.
-- Files & firmware: Bluetooth file list with Save (download to the phone) / Delete, progress + Cancel. WiFi button
+  Car connection, Gauge look & shift light, Car setup, Check engine & modules, Bench & system.
+- Setup page (v28, user: "feels cluttered"): each group (`details.sec`, `data-sec`) shows its most used setting as a
+  plain row; the rest sits in closed sub-groups (`details.grp`, `data-grp`): files > fw; car > bus, ids; look >
+  range, dots, bright, up; carsetup > gears, imu, fuel; codes > mods; bench > sys. A tap opens one and closes its
+  neighbours, and the tapped heading stays put (scroll anchoring is off on this tab for that). `.sv` on the right of a
+  heading = what's set now (`fillSv()`, 2 Hz; `setSv(key, text)`). `data-if="key=value"` hides rows that don't apply
+  (`showRows()`), which also hides settings missing from `/cfg` (older box). `.row.pair` = two related values on one
+  line. Live parts (ID poll, file list, codes) run only while their group is open (`secOn()`, `grpOn()`,
+  `setupSecs()`). Explainers are `.help` elements hidden behind `.qbtn` "?" buttons (`data-q` = the explainer's id).
+  No "needs firmware vNN" notes: one note at the top when the box is older than `FW_WANT`. New setting = put it in the
+  right sub-group, and only at the top of a group if it's used all the time.
+- Files & firmware: Bluetooth file list with Save (download to the phone) / Delete, progress + Cancel; the
+  newest 5 first, then Show all. WiFi button
   reads "Switch box to WiFi" while connected, then "Go to 192.168.4.1" after the switch (or whenever the page is
   not connected); a page can't join the hotspot, so no automatic redirect.
 - Fake box (`devkit/fakebox.js`): replaces Web Bluetooth; hooks `FAKEBOX.log` (requests seen), `.filesMs`,
-  `.powerOff()/.powerOn()`, `?mtu=` URL param. Keep its live packet in step with the firmware.
+  `.powerOff()/.powerOn()`, `.fw` (pretend to be an older box), `.logs`, `?mtu=` URL param. Keep it in step with the
+  firmware: live packet, `/cfg` keys, strip drawing.
 
 ## Decision log (why things are the way they are)
+- Audit (v38 / page v28, Dec 22, user asked for a full one). Found and fixed: settings padding (above); a cut-off
+  firmware upload left `otaActive` on, so the box froze (no CAN, no strip) and never slept until a power cycle
+  (`handleFwDone` isn't called after an abort in core 3.3.12); a 68-byte message copied into 64 bytes on "Read codes"
+  with Transmit off; the reminder's pedal floor blocked cruise control (pedal reads 0); fuel display blank under
+  ~1.4 gal; sleep in the middle of a Bluetooth download; Transmit changed in Demo not applied afterwards; Demo's
+  times kept; Zero allowed while moving; clutch in and back into the same gear counted as a shift; CAN driver start
+  failure never retried; `/canids` list polled when only the health line was wanted; e2e.js never failed the test
+  run. Left alone: shifts.csv numbering restarts each boot; `/dl` text export of recordings from before v38 has the
+  wrapped times on a few frames.
 - Listen-only default: transmitting made the UltraGauge error out; broadcasts cover nearly everything.
 - BLE gauge page on GitHub Pages so the phone keeps internet; WiFi only for files/firmware.
 - Files mode on demand (v21): v20 ran out of heap (2 KB) with BLE + AP + SD; SD max open files cut 5 -> 3.
@@ -270,6 +299,25 @@ hand_brake v30, fuel v32, upshift v36). New columns go at the end.
 - Slot-in STFT/LTFT polling with the UltraGauge: NOT built (user picked only the brake bar). Note for later: the
   UltraGauge sends PID 00 every cycle (~0.4 s), so "PID 00 seen" is not a struggle signal; use its request
   cycle slowing/stalling past ~1 s instead.
+
+## Feature ideas from data the box already sees (planned Dec 22, not built: the user picks)
+Numbers are from the Dec 3 and Dec 11 recordings.
+- Night brightness from the headlamp switch: 0x433 b7 bit 0 (confirmed). No phone clock or location needed.
+- mpg now and per drive: speed-density from MAP, rpm and IAT (0x364, 0x201, 0x424), corrected by each tank's real
+  fuel use (`Tank`). First estimate 26.7 mpg at a steady 73 mph with VE 0.85. No fuel signal is fine enough by itself.
+- Engine torque / power gauge: 0x200 b4-5, offset 10000. -14 coasting, ~0 idle, 28 at 73 mph cruise, 111 at full
+  throttle in 5th. Cruise to full throttle: the car's acceleration needs ~90 Nm more (1,280 kg), the signal gives 83,
+  so probably Nm. b0-1 is the same but lower at full throttle (87-89). Confirm with a full pull in 2nd or 3rd.
+- Clutch slip watch: rpm / mph vs `cfg.k[gear]` under load; 5th reads 44.77 +/- 0.1, so a 2 % slip is visible.
+- Steering-wheel buttons as a remote: 0x275 b1 (read only, never transmit). Use presses the cruise ignores.
+- Rev-match cue on the strip while the clutch is in: how far rpm is from the next gear's dot. The ECU's rev hang holds
+  5-10 % above it, so the cue would say "wait".
+- Launch wheelspin %, brake lock-up: 0x4B0 fronts vs rears. Slow tire leak: the FL/FR/RL/RR ratios (1.0025, 1.0040,
+  0.9966, 0.9969) were the same in both drives, a soft tire would shift one by ~0.3 % or more.
+- Understeer / oversteer: steering angle (0x080) vs yaw (0x073 / 0x091, both still "probable").
+- Brake trend: brake pressure per g of deceleration (0x212 b6-7), per drive.
+- Outside temperature: 0x433 b1-2 might be raw / 128 - 50 C (gives ~0 C in both recordings). Unconfirmed guess.
+- Option to leave 0x4FF (text that looks like VIN / part numbers) out of recordings.
 
 ## Open / possible next items
 - Brake pressure scale unverified (0x212 b6-7 raw/100 assumed bar); 0x20F b0-1 also logged.

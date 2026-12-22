@@ -1,6 +1,8 @@
-/* ===== PREVIEW ONLY: a fake ESP-OBD so the page runs with no box attached ===== */
+/* ===== PREVIEW ONLY: a fake ESP-OBD so the page runs with no box attached =====
+   Keep it in step with the firmware: FW below, /cfg keys, live packet, strip drawing, /canids. */
+const FW = '2026-12-22 v38';
 const CFG = { rpmLo: 1000, rpmHi: 6500, shift: 6200, bri: 40, briNight: 6, night: 0, flip: 0, flash: 1, dots: 1,
-  k: [240, 122, 76, 56, 45], fwd: 0, flipZ: 0, logHz: 10, demo: 1, autoDim: 1, lat: 42.73, lon: -84.55, canTx: 0,
+  k: [240, 122, 76, 56, 45], fwd: 1, flipZ: 0, logHz: 10, demo: 1, autoDim: 1, lat: 42.73, lon: -84.55, canTx: 0,
   motion: 0, tachW: 1, gearW: 1, colors: 0, tachCol: '#ffffff', gearCol: '#ff0000', stripOff: 0, tcAuto: 0,
   upOn: 1, upRpm: 2200, upSec: 20, upPedal: 30, upMph: 5, upHz: 2, upPedalMin: 5 };
 const S = { mph: 0, g: 0, phase: 0, phaseT: 0, last: performance.now(), lon: 0, lat: 0 };
@@ -51,13 +53,14 @@ function timerStep(v, t, lon) {
 }
 
 const SM = { spd: 0, vis: [0, 0, 0, 0, 0], rpmS: 0, holdT: null, holdG: [null, null, null, null, null] };
-function stripHex(rpm, mph, gear, now) {          // same drawing rules as the v11 firmware
+const GLIDE_HOLD = 0.25;
+function stripHex(rpm, mph, gear, now) {          // same drawing rules as firmware v38 (stripTick, band)
   const N = 80, px = Array.from({ length: N }, () => [0, 0, 0]);
   const bri = (CFG.night ? CFG.briNight : CFG.bri) / 255;
   const put = (i, c, a, top) => {
     if (i < 0 || i >= N) return;
     if (CFG.flip) i = N - 1 - i;
-    px[i] = px[i].map((o, k) => Math.min(255, Math.floor(top ? o + (c[k] - o) * a : o + c[k] * a)));
+    px[i] = px[i].map((o, k) => Math.min(255, top ? Math.round(o + (c[k] - o) * a) : o + Math.round(c[k] * a)));
   };
   const band = (p, w, c, top, key, g) => {
     const L = p - (w - 1) / 2;
@@ -68,31 +71,45 @@ function stripHex(rpm, mph, gear, now) {          // same drawing rules as the v
       for (let k = 0; k < w; k++) put(h + k, c, 1, top);
       return;
     }
-    const R = L + w;
-    for (let j = Math.floor(L); j < R; j++) { const a = Math.min(R, j + 1) - Math.max(L, j); if (a > 0.004) put(j, c, a, top); }
+    const n = Math.round(Math.max(...c));            // glide (v34): dead zone, and steps the LEDs can show
+    let h = g == null ? SM[key] : SM[key][g];
+    if (n < 1) h = null;
+    else if (h == null) h = L;
+    else if (L > h + GLIDE_HOLD) h = L - GLIDE_HOLD;
+    else if (L < h - GLIDE_HOLD) h = L + GLIDE_HOLD;
+    if (g == null) SM[key] = h; else SM[key][g] = h;
+    if (h == null) return;
+    const Lq = Math.round(h * n) / n, R = Lq + w;
+    for (let j = Math.floor(Lq); j < R; j++) {
+      const a = (Math.round(Math.min(R, j + 1) * n) - Math.round(Math.max(Lq, j) * n)) / n;
+      if (a > 0) put(j, c, a, top);
+    }
   };
   const hex = h => [1, 3, 5].map(i => parseInt(h.substr(i, 2), 16));
   const pos = r => (r - CFG.rpmLo) * (N - 1) / (CFG.rpmHi - CFG.rpmLo);
   const COL = [[255, 0, 0], [255, 90, 0], [255, 220, 0], [0, 255, 40], [0, 90, 255]];
   const two = +CFG.colors === 1;
+  const up = !!window.FAKEBOX?.up, upG = up ? gear : -1;       // v36: tach and next gear's dot blink together
+  const upDark = up && !!(Math.floor(now / (500 / CFG.upHz)) & 1);
   if (CFG.flash && rpm >= CFG.shift) {
     if (Math.floor(now / 60) & 1) for (let i = 0; i < N; i++) put(i, [255 * bri, 0, 0], 1, false);
   } else {
     const cur = gear - 1;
     SM.spd += (mph - SM.spd) * 0.15;
     for (let g = 0; g < 5; g++) {
-      const want = CFG.dots && mph > 3 && g !== cur && !(CFG.dots == 2 && cur >= 0 && Math.abs(g - cur) !== 1);
+      const want = (CFG.dots && mph > 3 && g !== cur && !(CFG.dots == 2 && cur >= 0 && Math.abs(g - cur) !== 1)) || g === upG;
       SM.vis[g] += ((want ? 1 : 0) - SM.vis[g]) * 0.12;
       const p = pos(SM.spd * CFG.k[g]);
       if (SM.vis[g] < 0.01 || p < 0 || p > N - 1) { SM.holdG[g] = null; continue; }
+      if (g === upG && upDark) continue;
       const s = bri * 0.6 * SM.vis[g], base = two ? hex(CFG.gearCol) : COL[g];
       band(p, +CFG.gearW, base.map(v => v * s), false, 'holdG', g);
     }
     SM.rpmS = (+CFG.motion === 1 && SM.rpmS > 0) ? SM.rpmS + (rpm - SM.rpmS) * 0.35 : rpm;
-    if (rpm >= 400) {
+    if (rpm >= 500 && !upDark) {
       const p = Math.max(0, Math.min(N - 1, pos(SM.rpmS)));
       band(p, +CFG.tachW, (two ? hex(CFG.tachCol) : [255, 255, 255]).map(v => v * bri), two, 'holdT');
-    } else SM.holdT = null;
+    } else if (!upDark) SM.holdT = null;
   }
   if (CFG.stripOff) return '000000'.repeat(N);
   return px.map(c => c.map(v => v.toString(16).padStart(2, '0')).join('')).join('');
@@ -125,7 +142,6 @@ function physics(st, dt, now) {
 }
 
 const REC = { on: false, start: 0, n: 13, marks: 0 };
-const CAP = { on: false, start: 0, frames: 0 };
 const recName = () => `rec_2026-11-04_${String(1800 + REC.n).slice(-4)}.rec`;
 
 function sim() {
@@ -134,21 +150,20 @@ function sim() {
   const p = physics(S, dt, now);
   const gear = simGear(p.rpm, p.mph);
   timerStep(p.mph, now, S.lon);
-  if (CAP.on) CAP.frames += Math.round(1840 * dt);
   const r = (v, d) => v == null ? null : +v.toFixed(d);
   LAST = {
     rpm: Math.round(p.rpm), mph: Math.round(p.mph), ect: 196, iat: 74,
     adv: r(S.phase === 1 ? 8 + p.rpm / 400 : 26, 1), tps: p.tps,
-    load: S.phase === 1 ? 88 : S.phase === 2 ? 32 : 18, volt: r(14.1 + Math.random() * 0.2, 1),
+    load: S.phase === 1 ? 88 : S.phase === 2 ? 32 : 18, volt: r(14.1 + Math.random() * 0.2, 2),
     stft: r(2 * Math.sin(now / 700), 1), ltft: 1.6,
     lon: r(S.lon + (Math.random() - 0.5) * 0.02, 2), lat: r(S.lat + (Math.random() - 0.5) * 0.02, 2),
     t30: r(TM.t30, 2), t60: r(TM.t60, 2), b60: r(TM.b60, 2), t8: r(TM.t8, 2), trap8: r(TM.trap8, 0),
     r35: r(TM.roll[0].val, 2), r57: r(TM.roll[1].val, 2), b60ft: r(TM.b60ft, 0), b60s: r(TM.b60s, 2),
     mil: DTC.mil, dtcn: DTC.stored.length, sun: 14.2, dim: 0, lo: CFG.canTx ? 0 : 1, berr: 0, ot: 0, bcr: 1,
-    gear, st: 'RUN', fps: 1840, tm: TM.st, log: REC.on ? recName() : '', cap: CAP.on ? 1 : 0,
+    gear, st: 'RUN', fps: 1840, tm: TM.st, log: REC.on ? recName() : '', brkOk: 1,
     sd: 1, imu: 1, demo: CFG.demo, night: CFG.night, ts: 1,
     px: stripHex(p.rpm, p.mph, gear, now),
-    mode: 'Hotspot', ssid: 'ESP-OBD', ip: '192.168.4.1', host: 'esp-obd.local', cli: 1, fw: '2026-11-30 v9', dg: (MODS.scanAt || performance.now() < MODS.busyUntil) ? 1 : 0
+    mode: 'Hotspot', ssid: 'ESP-OBD', ip: '192.168.4.1', host: 'esp-obd.local', cli: 1, fw: window.FAKEBOX?.fw || FW, dg: (MODS.scanAt || performance.now() < MODS.busyUntil) ? 1 : 0
   };
   if (REC.on) LAST.lsec = Math.floor((now - REC.start) / 1000);
   if (!CFG.canTx) { LAST.adv = LAST.volt = LAST.stft = LAST.ltft = null; }   // polled-only: need Transmit
@@ -237,7 +252,7 @@ const fakeApi = async (url, opt = {}) => {
     if (path === '/del') LOGS.files = LOGS.files.filter(x => x.n !== q.get('f'));
     const f = LOGS.files.slice();
     if (REC.on) f.unshift({ n: recName(), s: Math.round((performance.now() - REC.start) * 0.9), t: Date.now() / 1000 });
-    return reply({ ...LOGS, cur: REC.on ? recName() : '', capf: '', files: f });
+    return reply({ ...LOGS, cur: REC.on ? recName() : '', files: f });
   }
   if (path === '/dl') return { ok: true, text: async () => fakeCsv(q.get('f') === recName() ? Math.max(5, (performance.now() - REC.start) / 1000) : 240) };
   if (path === '/t0') { Object.assign(TM, { b60: null, t30: null, t60: null, t8: null, trap8: null, b60ft: null, b60s: null }); TM.roll.forEach(r => r.val = null); return reply({}); }
@@ -280,24 +295,20 @@ const fakeApi = async (url, opt = {}) => {
     return reply({ busy, prog, msg: busy ? '' : MODS.msg, mods: list });
   }
   if (path === '/canids') {
-    return reply({ fps: 1840, drop: 0, cap: CAP.on ? 'can_2026-11-04_1835.log' : '', capN: CAP.frames,
-      capS: CAP.on ? Math.floor((performance.now() - CAP.start) / 1000) : 0, lo: CFG.canTx ? 0 : 1, cst: 1, berr: 0, tec: 0, rec: 0, cmsg: '', arb: 3, rt: 3, gu: 0, fe: 0, ids: fakeIds() });
+    const s = REC.on ? Math.floor((performance.now() - REC.start) / 1000) : 0;
+    return reply({ fps: 1840, drop: 0, arb: 3, rt: 3, gu: 0, fe: 0, recf: REC.on ? recName() : '', recN: s * 1840, recS: s,
+      lo: CFG.canTx ? 0 : 1, cst: 1, berr: 0, tec: 0, rec: 0, cmsg: '', ids: q.has('sum') ? [] : fakeIds() });   // v38: ?sum=1
   }
   if (path === '/selftest') return reply({ ok: 1, pins: 'ok', loop: 10, msg: 'Pass: TX/RX the right way round, and 10 of 10 frames looped back.' });
-  if (path === '/cap') {
-    CAP.on = q.get('on') === '1';
-    if (CAP.on) { CAP.start = performance.now(); CAP.frames = 0; }
-    return reply({ cap: CAP.on ? 'can_2026-11-04_1835.log' : '' });
-  }
   return reply({});
 };
 
-/* ===== fake Bluetooth box: same framing and packet layout as the v9 firmware ===== */
+/* ===== fake Bluetooth box: same framing and packet layout as the firmware ===== */
 (() => {
   const SVC = '251bd19c-5681-4e39-a7d2-a72479e263ed', TXU = '9e4e5595-8349-4640-8bad-6d1fff01095c', RXU = '27ea4118-58eb-4fab-bd3b-70998e5e898f';
   const FB = window.FAKEBOX = { mtu: +(new URLSearchParams(location.search).get('mtu') || 517), paired: false, conn: false, subbed: false,
     q: [], reqs: [], log: [], remembered: !!new URLSearchParams(location.search).get('remember'),
-    fuel: { pct: 59 }, tank: [154.2, 4.94, 31.2, 30.5, 228] };   // v32: tank = mi, gal used, mpg, last tank mpg, range
+    logs: LOGS, fuel: { pct: 59 }, tank: [154.2, 4.94, 31.2, 30.5, 228] };   // v32: tank = mi, gal used, mpg, last tank mpg, range
   const wait = ms => new Promise(r => setTimeout(r, ms));
   class Chr extends EventTarget {
     constructor(uuid) { super(); this.uuid = uuid; this.value = null; }
@@ -336,7 +347,7 @@ const fakeApi = async (url, opt = {}) => {
   function queue(kind, bytes, coalesce) {
     if (!ready()) return;
     if (coalesce) for (const m of FB.q) if (m.kind === kind && m.off === 0) { m.data = bytes; return; }
-    if (FB.q.length >= 8) return;
+    if (FB.q.length >= 12) return;                    // BLE_QMAX
     FB.q.push({ kind, data: bytes, off: 0, frag: 0 });
   }
   function sendSome() {
@@ -361,7 +372,7 @@ const fakeApi = async (url, opt = {}) => {
      ['lon', 1000], ['lat', 1000], ['t30', 100], ['t60', 100], ['b60', 100], ['t8', 100], ['trap8', 1], ['r35', 100], ['r57', 100],
      ['b60ft', 1], ['b60s', 100], ['sun', 10], ['dim', 100], ['lsec', 1], ['fps', 1], ['berr', 1]].forEach(([k, s]) => i16(L[k], s));
     b.setInt8(o++, L.gear); b.setUint8(o++, ['LISTEN', 'ENGINE OFF', 'RUN'].indexOf(L.st)); b.setUint8(o++, L.tm); b.setUint8(o++, L.dtcn);
-    const f = (L.mil ? 1 : 0) | 2 | (L.lo << 2) | (L.ot << 3) | (L.bcr << 4) | (L.cap << 5) | (L.sd << 6) | (L.imu << 7) |
+    const f = (L.mil ? 1 : 0) | 2 | (L.lo << 2) | (L.ot << 3) | (L.bcr << 4) | (L.brkOk << 5) | (L.sd << 6) | (L.imu << 7) |
       (L.demo << 8) | (L.night << 9) | (L.ts << 10) | (L.dg << 11) | ((L.log ? 1 : 0) << 12);
     b.setUint16(o, f | ((FB.clutch ? 1 : 0) << 13) | ((L.lon < -0.15 ? 1 : 0) << 14) | (1 << 15), true); o += 2;
     b.setUint8(o++, FB.shiftN & 255);
@@ -468,7 +479,7 @@ const fakeApi = async (url, opt = {}) => {
       }
       if (now - tI >= 1000) {
         tI = now; const L = FB.L || sim();
-        queue(4, new TextEncoder().encode(JSON.stringify({ log: L.log, mode: 'Bluetooth', ssid: 'ESP-OBD', ip: '192.168.4.1', host: 'esp-obd.local', cli: 0, fw: '2026-11-30 v9', mtu: FB.mtu, files: 1, bt: [3, 0, 4900, 180], tank: FB.tank })), true);
+        queue(4, new TextEncoder().encode(JSON.stringify({ log: L.log, mode: 'Bluetooth', ssid: 'ESP-OBD', ip: '192.168.4.1', host: 'esp-obd.local', cli: 0, fw: window.FAKEBOX?.fw || FW, mtu: FB.mtu, files: 1, bt: [3, 0, 4900, 180], tank: FB.tank })), true);
       }
     }
     sendSome();

@@ -6,5 +6,8 @@ BASE=${BASE:-$PWD}   # folder holding bin/arduino-cli and arduino-cli.yaml (run 
 "$BASE/bin/arduino-cli" --config-file "$BASE/arduino-cli.yaml" compile \
   --fqbn esp32:esp32:XIAO_ESP32C3:PartitionScheme=min_spiffs \
   --build-property runtime.tools.ctags.path="$BASE/actags" \
-  --output-dir "$2" "$1" 2>&1 | grep -iv "initializing instance" | grep -iE " error|warning:|Sketch uses|Global var" || true
+  --warnings default --output-dir "$2" "$1" > "$2.log" 2>&1 || { tail -40 "$2.log"; exit 1; }
+# compiler warnings in the sketch itself (libraries left out): read them, one was a real buffer overflow (v38)
+grep -E "ESP-OBD[^/]*\.ino:[0-9]+:[0-9]+: (warning|error)" "$2.log" | grep -v "NimBLEService::start" | sort -u || true
+grep -E "Sketch uses|Global var" "$2.log" || true
 ls -la "$2"/*.ino.bin

@@ -1,6 +1,6 @@
 # Fiesta 1.6 (US) HS-CAN signal map
 
-HS-CAN 500k on DLC 6/14. Byte numbers start at 0, multi-byte values big-endian. Status as of 2026-12-08 (ESP-OBD v22 recordings 1440/1451, v26 TC toggles 1447 + 1507 Dec 3, v28 switch tests 2057 + 2110 Dec 3, v31 fill-up 1450/1454 Dec 8, plus v14 parked static test 1724/1727).
+HS-CAN 500k on DLC 6/14. Byte numbers start at 0, multi-byte values big-endian. Status as of 2026-12-22 (ESP-OBD v22 recordings 1440/1451, v26 TC toggles 1447 + 1507 Dec 3, v28 switch tests 2057 + 2110 Dec 3, v31 fill-up 1450/1454 Dec 8, v41 drives 1440/1446 Dec 22, signals found by the firmware chat in the Dec 3/8/11 recordings (marked), plus v14 parked static test 1724/1727).
 
 ## Confirmed (used by ESP-OBD)
 | ID | Rate | Bytes | Signal | Scaling |
@@ -27,6 +27,9 @@ HS-CAN 500k on DLC 6/14. Byte numbers start at 0, multi-byte values big-endian. 
 | 0x275 | 10 Hz + extra frame on change | 1 (byte 2 = inverse) | Steering-wheel cruise buttons | byte 1 bits: 0x40 up, 0x80 down, 0x02 left, 0x08 right, 0x01 middle (labels by position; 3 presses each, 2110 Dec 3, engine idling, parked). Byte 2 = byte 1 XOR 0xFF (check byte). Byte 0 top 3 bits = rolling counter (0x00-0xE0 step 0x20). Periodic with a counter, so READ ONLY: never transmit it (the real switch pack sends it constantly). |
 | 0x433 | 10 Hz | 3 bit 0 | Parking (hand) brake | 1 = applied (assumes it was up at the start of 2057). 6 clean transitions at 3.0, 6.3, 9.7, 12.3, 15.6, 17.9 s; the wheel-pulse counters 0x213/0x217 ticked right after the first release (car settling), consistent with 0 = released. |
 | 0x430 | 10 Hz | 0 | Fuel level (filtered) | ~0.5% per count: % ~ 0.48 x raw + 5 vs the fuel-level PID 2F. Steady within a recording. Fill-up test (Dec 8): 16 (0x10) nearly empty, low-fuel light on, engine off -> 197 (0xC5) brim full, PID 2F 99.6%. Matches PID 2F within a few % across 6 recordings at 35-65% (2F itself sloshes). Gallons (receipt-confirmed Dec 10): 10.58 gal pumped over 181 counts = 0.0585 gal/count; anchoring brim full (197) to the 12.4 gal spec gives gallons = 0.0585 x raw + 0.89 (~1.8 gal left at 16 with the low-fuel light on). Same thing as % of 12.4 gal: ~0.47%/count, consistent with the PID 2F fit. (Firmware v32 used the earlier 0.0581 / 0.95 estimate; difference under 1%.) One count ~ 2 miles at 35 mpg, so trip mpg from this byte needs long trips. |
+| 0x430 | 10 Hz | 2-3, low 10 bits | Outside air temperature (the cluster's value) | raw / 4 - 60 = C. From the firmware chat (v39): 58 F / 57 F / 34 F against 57 / 57 / 30 F at the nearest airports (Dec 3, Dec 11). |
+| 0x428 | 10 Hz | 1 | Battery / system voltage (from the PCM) | /10 = V. From the firmware chat (v40): within 0.13 V of PID 42 (14.3-14.6 V running, Dec 3 + Dec 11) and 12.2 V engine off (Dec 8). |
+| 0x280 | 10 Hz | 2 | Fuel injected, running count | 0-254, wraps (255 never sent), ~1/32 ml per count, new value every 100 ms. 0x420 b2 = the same count in 8x steps. From the firmware chat (v41): 0 coasting in gear (fuel cut), ~6/s at idle, 82/s at 73 mph, 138/s at full throttle at 2,900 rpm. v41 uses it for mpg. |
 | 0x433 | 10 Hz | 7 bit 0 | Front headlamps on | 1 = on. Matches the public Mk7.5 wiki (0x433 byte 7 0x01 = front headlamps) and the 2057 switch test (signal "A" below). Mirrored by 0x432 byte 7 (0x40 off, 0x80 on). |
 
 ## Switches not found on HS-CAN / leads (2057 Dec 3, parked)
@@ -58,11 +61,14 @@ The TC setting lives in the radio's menu. The radio's request reaches HS-CAN as 
   - b2-3: lateral g, (raw-6003)/~2048 (corr 0.993 with box IMU lat). Duplicate of 0x090 b4-5 at half the resolution.
   - b4-5: forward g, centre ~6000.
   - b0-1: yaw rate, zero ~7203-7211, rises in left turns, flat during the parked steering sweep. Scale ~0.045 deg/s per count from lateral g / speed (1440 drive, corr 0.974); the earlier wheel-speed estimate gave ~0.055 (rear track assumed).
+- ABS active / intervening: 0x211 byte 4 bit 5 (0x48 -> 0x68). Seen once (1446 Dec 22, TC off): on 4.16-4.94 s while braking hard into a left turn (46 -> 3 mph, -0.57 g braking with +0.5 g lateral, the inside rear wheel briefly slower than the inside front). Off for all ~8,400 frames of the 1440 drive. In exactly the same window the ABS module (0x768 = reply ID for 0x760) answered 23 of the UltraGauge's functional OBD requests with `03 7F 01 21` (negative response, "busy, repeat request"); it never answers them otherwise. One frame also showed 0x4C (bit 2), unknown.
 - 0x091 b4-5 (= 0x215 b4-5): second yaw rate (ESC). Flat during the parked lock-to-lock sweep, so NOT steering. Zero ~32,509-32,550, ~0.0104 deg/s per count (corr 0.974, same reference). Logged as yaw2_raw.
 - 0x217 and 0x213: wheel-pulse counters (low bits ticked when the parked car settled after the hand brake was released, 2057).
 - 0x240 b0 and b2: move only while steering (parked); likely EPAS assist/torque/current.
 - 0x420 b4 bit 0: roughly inverse of the clutch bit but lags; not used.
-- 0x200 b0-1 / 2-3 / 4-5: probably torque values, offset 10000. Units unknown.
+- 0x200 b0-1 / 2-3 / 4-5: torque values, offset 10000. Firmware chat (v39): b4-5 - 10000 = engine torque, probably lb-ft; -14 = fuel cut while coasting.
+- 0x4F2 b0-2: odometer, km (firmware chat, v39: counts up at the right pace in three recordings). Probable.
+- 0x433 b1-2: raw outside-air sensor, same scale as 0x430 b2-3; climbs while parked with a hot engine (62 F at a 57 F stop), the cluster's value doesn't (firmware chat, v39).
 - 0x231 byte 1 changes with gear (~203/128/95/75 in 2nd-5th); not decoded.
 
 ## Copies of known signals (other modules echoing)
@@ -72,7 +78,7 @@ The TC setting lives in the radio's menu. The radio's request reaches HS-CAN as 
 
 ## Not in the broadcast (checked against UltraGauge PID replies, 1440 drive)
 - Ignition advance (PID 0E): best broadcast match only corr 0.74. Poll only.
-- Battery voltage (PID 42): barely varied (14.26-14.51 V), can't be matched yet. With the UltraGauge on, PID 42 only arrives every ~5.1 s (it polls volts least often), so a 2 s stale limit makes volts blink (seen in v24, 1447 Dec 2).
+- Battery voltage: now found in the broadcast (0x428 b1 / 10, see table). PID 42 notes: with the UltraGauge on, PID 42 only arrives every ~5.1 s (it polls volts least often), so a 2 s stale limit makes volts blink (seen in v24, 1447 Dec 2).
 - Fuel trims (06/07): no reference available yet (UltraGauge doesn't poll them).
 
 ## Not attributed yet (leads)
@@ -80,11 +86,11 @@ The TC setting lives in the radio's menu. The radio's request reaches HS-CAN as 
 - Low-fuel warning light: was on at the end of the "empty" recording (1450, engine off), but no bit on HS-CAN changed with it. The cluster probably decides it from 0x430 b0 itself (~16 counts), or it's on MS-CAN.
 - 0x433 b6 rose 5 -> 78 during the 1440 drive (and resets?). Trip/fuel-used counter candidate.
 - 0x205 b2-3 moves with braking but doesn't track deceleration (corr 0.10).
-- 0x201 b2-3, 0x420 b1-2, 0x090 b0-3, 0x280 b2, 0x2BA b2-3, 0x428 b0-1, 0x4E3 b5: vary, no match yet (0x4E3 b5 bit 5 tracks rpm above ~1,050).
+- 0x201 b2-3, 0x420 b1, 0x090 b0-3, 0x2BA b2-3, 0x428 b0, 0x4E3 b5: vary, no match yet (0x4E3 b5 bit 5 tracks rpm above ~1,050).
 - 0x400, 0x405 (10 Hz): every byte varies, nothing matches. Possibly multiplexed pages.
 - 0x4FF (1 Hz): multiplexed ASCII text pages (bytes are printable characters such as digits and capital letters). Likely VIN, calibration or part-number strings. Strip it from any raw recording before sharing publicly.
 - Counters/checksums, not data: 0x080 b6, 0x090 b0 high nibble, 0x190 b5, 0x211 b7, 0x20E b2, 0x275 b0 top 3 bits.
-- Never changed in any capture: 0x023, 04A, 04B, 265, 2C1, 2C3, 340, 453, 454, 455, 4F1, 5E2 (0x460, 4F2 nearly static). Likely event/status frames for things not exercised. (0x432 does change: headlamps.)
+- Never changed in any capture: 0x023, 04A, 04B, 265, 2C1, 2C3, 340, 453, 454, 455, 4F1, 5E2 (0x460 nearly static; 0x4F2 changes slowly = odometer). Likely event/status frames for things not exercised. (0x432 does change: headlamps.)
 
 ## Not this
 - 0x0FD is pedal, not throttle plate.

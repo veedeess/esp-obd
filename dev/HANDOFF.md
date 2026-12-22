@@ -336,7 +336,14 @@ Numbers are from the Dec 3 and Dec 11 recordings.
 - Engine torque / power gauge: 0x200 b4-5, offset 10000. -14 coasting, ~0 idle, 43 at 73 mph, 111 at full throttle in 5th.
   More likely lb-ft than Nm (corrected Dec 22): 43 lb-ft is the ~20 kW the car needs at 73 mph, and 111 is right at the
   engine's rated 112 lb-ft. Logged as torque_raw since v39. Confirm with a full pull in 2nd or 3rd.
-- Volts without Transmit: 0x428 b1 / 10 follows PID 42 within 0.1 V in all three recordings (14.3-14.5 V only so far).
+- Volts without Transmit (checked Dec 22, not built): 0x428 b1 / 10 = volts, 10 Hz, 0.1 V steps.
+  - All 12 PID 42 replies in the three recordings agree within 0.13 V; it averages 0.05-0.10 V higher. Seen 14.3-14.6 V.
+  - The engine computer sends it (locked to 0x420 / 0x424 / 0x201 within 0.3 ms), the same module that answers PID 42.
+  - Same ID, byte and scale published for the Fiesta Mk5: github.com/roncapat/Ford-Fiesta-MK5-MS-CAN-bus ("battery/10").
+    The Mk6 page (sergeyk.kiev.ua/car/ford_CAN_bus) leaves 0x428 undecoded, but its example byte is 0x8E = 14.2 V.
+  - Still to see: a reading with the engine off (~12 V) and while cranking. The Dec 8 fill-up recording (engine off) has it.
+  - To build: `bcSet(P_VOLT, ...)`, `BC_PID[P_VOLT] = 1` (polled only if the frame is missing), back to a 2 s max age, and
+    about 1 s of smoothing, because it flips between two steps several times a second. b0 (74-80) and b3 (57-60) unknown.
 - Odometer: 0x4F2 b0-2, km (used by v39 to check a tank's miles). Compare with the dash once.
 - Clutch slip watch: rpm / mph vs `cfg.k[gear]` under load; 5th reads 44.77 +/- 0.1, so a 2 % slip is visible.
 - Steering-wheel buttons as a remote: 0x275 b1 (read only, never transmit). Use presses the cruise ignores.
@@ -350,6 +357,6 @@ Numbers are from the Dec 3 and Dec 11 recordings.
 ## Open / possible next items
 - Brake pressure scale unverified (0x212 b6-7 raw/100 assumed bar); 0x20F b0-1 also logged.
 - To confirm in the car (v39): outside temperature against the dash, mpg after the first tank, balance on a real corner.
-- The signals doc doesn't have the Dec 22 finds yet (0x430 b2-3, 0x433 b1-2, 0x428 b1, 0x4F2 b0-2, 0x200 unit).
+- The signals doc doesn't have the Dec 22 finds yet (0x430 b2-3, 0x433 b1-2, 0x428 b1 volts, 0x4F2 b0-2, 0x200 unit).
 - Parasitic draw of this box (strip always powered) — user will not fix on this hardware.
 - Future: XIAO ESP32-C5 carrier board with 2 CAN (HS + MS), see carrier/production docs.

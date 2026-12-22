@@ -175,8 +175,8 @@ parasitic draw is a known limit; the user's answer is the future C5 board). Ultr
   Speed = rear wheels. Each corner over 0.2 g goes in the drive totals and as a note in the recording, always with both peaks
   (v42): "Corner right: 0.70 g, 34 mph in, understeer 25% peak (counted), oversteer 0% peak, ESC 0.1 s". "(counted)" = it
   was past the limit, or ESC / ABS stepped in during the corner: then the bigger peak decides which (a tie counts as neither).
-- **ESC / ABS (v42)**: 0x211 b4 (normally 0x48), bit 2 = traction / stability control, bit 5 = ABS (confirmed, two stops
-  Dec 22); ESC is probable (seen once). `slipSee()` counts frames (10 ms each, `slipN[0]` ESC, `[1]` ABS), only while moving and from the second frame in
+- **ESC / ABS (v42)**: 0x211 b4 (normally 0x48), bit 2 = stability control (confirmed by the user Dec 22: one event, set off
+  on purpose with TC off), bit 5 = ABS (confirmed, two stops Dec 22). `slipSee()` counts frames (10 ms each, `slipN[0]` ESC, `[1]` ABS), only while moving and from the second frame in
   a row. Every intervention gets its own note, in a corner or not ("ABS 0.8 s at 46 mph", `slipTick()`). CSV `esc`, `abs` = 1 if
   it was on at any time since the last row.
 - **DriveSum** grew from 68 to 80 bytes in v39 (fuel, outside temperature, corners); `driveLoad()` converts older saves.

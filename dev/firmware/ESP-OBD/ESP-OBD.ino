@@ -386,8 +386,8 @@ float    crnG = 0;
 //   0x212 b4 bit 0 = TC on (10 Hz), backed by 0x211 b5 (0x48 on, 0x00 off, 100 Hz; changes ~60 ms after a request).
 // The radio's menu asks with 0x1A1 (event only, no counter/checksum): a command, then all zeros 23 ms later.
 //   off: 0C 01 40 00 00 00 00 00     on: 08 02 80 00 00 00 00 00
-// v42: 0x211 b4 says when the ABS module steps in (0x48 = it doesn't). All seen Dec 22, still "probable":
-//   bit 2 (0x4C) traction / stability control ("ESC" here), once: braked the spinning front wheel and cut the throttle
+// v42: 0x211 b4 says when the ABS module steps in (0x48 = it doesn't). Both confirmed Dec 22:
+//   bit 2 (0x4C) stability control ("ESC" here), once, set off on purpose: braked the spinning front wheel and cut the throttle
 //   for 0.1 s, with TC switched off in the menu.   bit 5 (0x68) ABS, twice: braking hard into a turn, and a straight panic stop.
 // [0] = ESC, [1] = ABS
 uint32_t slipN[2] = {0, 0};           // frames with the flag since the box started, 10 ms each

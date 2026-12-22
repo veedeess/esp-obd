@@ -346,6 +346,12 @@ into small negative times. v38 leaves them out. Volts have two decimals since v3
 
 ## Feature ideas from data the box already sees (planned Dec 22, not built: the user picks)
 Numbers are from the Dec 3 and Dec 11 recordings.
+- **Real fuel used (found Dec 22, best next step for mpg)**: 0x280 b2 (20 Hz) is an 8-bit rolling counter of injected fuel,
+  about 1/32 ml per count. 0x420 b2 (10 Hz) is the same count at 1/8 the resolution (ratio 7.95-8.05 in three recordings).
+  It stops completely while coasting in gear (fuel cut), 138 counts/s at full throttle at 2,900 rpm, 6.2/s at idle
+  (0.19 gal/h). Gives 29.8 mpg at 73 mph (Dec 11) and 38.5 on the Dec 3 highway drive. Would replace `fuelGph()`'s
+  estimate from MAP; keep `kFuel()` to set the exact ml per count from the fuel gauge.
+- Distance counter: 0x420 b1, 8-bit rolling, 0.200 m per count. 0 change while parked.
 - Night brightness from the headlamp switch: 0x433 b7 bit 0 (confirmed). No phone clock or location needed.
 - Engine torque / power gauge: 0x200 b4-5, offset 10000. -14 coasting, ~0 idle, 43 at 73 mph, 111 at full throttle in 5th.
   More likely lb-ft than Nm (corrected Dec 22): 43 lb-ft is the ~20 kW the car needs at 73 mph, and 111 is right at the
@@ -364,6 +370,11 @@ Numbers are from the Dec 3 and Dec 11 recordings.
 - Brake pressure scale unverified (0x212 b6-7 raw/100 assumed bar); 0x20F b0-1 also logged.
 - To confirm in the car (v40): an engine start (key on a few seconds first), then System info > Last engine start.
 - To confirm in the car (v39): mpg after the first tank, balance on a real corner.
-- The signals doc doesn't have the Dec 22 finds yet (0x430 b2-3, 0x433 b1-2, 0x428 b1 volts, 0x4F2 b0-2, 0x200 unit).
+- The signals doc doesn't have the Dec 22 finds yet (0x430 b2-3, 0x433 b1-2, 0x428 b1 volts, 0x4F2 b0-2, 0x200 unit,
+  0x280 b2 and 0x420 b2 fuel used, 0x420 b1 distance, 0x201 b2-3 = how fast rpm is changing, 16384 = steady, ~1.25 rpm/s
+  per count, 0x360 b0 = copy of intake air, -40 = C).
+- Engine data only seen by polling: ignition advance (0E), fuel trims (06/07). The engine computer lists PIDs 01, 03-07,
+  0B-0F, 11, 13, 15, 1C, 1F, 20 in its first list, and also answers 2F, 42, 45. Its second and third lists (PIDs 20 and
+  40) were never requested in these recordings: read them once to see if air-fuel ratio (34 / 44) is there.
 - Parasitic draw of this box (strip always powered) — user will not fix on this hardware.
 - Future: XIAO ESP32-C5 carrier board with 2 CAN (HS + MS), see carrier/production docs.

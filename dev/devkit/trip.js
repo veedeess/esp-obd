@@ -42,11 +42,11 @@ let bad = 0; const ok = (c, m) => { console.log((c ? 'PASS ' : 'FAIL ') + m); if
   await p.evaluate(() => { FAKEBOX.bal = 6; }); await p.waitForTimeout(700);
   ok(await p.evaluate(() => D.balSt === 0 && balHold.st === 2 && Date.now() - balHold.t < 3000), 'the word stays a moment after'); await shot('held');
   await p.waitForTimeout(1100);
-  ok(await p.$eval('#crnTxt', e => e.textContent) === 'Left, 0.46 g, 38 mph going in: understeer up to 28%.', 'last corner: ' + await p.$eval('#crnTxt', e => e.textContent));
+  ok(await p.$eval('#crnTxt', e => e.textContent) === 'Left, 0.46 g, 38 mph going in: understeer. Peaks: understeer 28%, oversteer 4%. ESC 0.1 s.', 'last corner: ' + await p.$eval('#crnTxt', e => e.textContent));
   await p.evaluate(() => { FAKEBOX.balI = [12, 0, 0, 0, 0, 0, 0]; }); await p.waitForTimeout(1300);
   ok(/^No corner yet.*still learning/.test(await p.$eval('#crnTxt', e => e.textContent)), 'before the first corner: ' + await p.$eval('#crnTxt', e => e.textContent));
-  await p.evaluate(() => { FAKEBOX.bal = undefined; FAKEBOX.balI = [340, 3, -1, 0.31, 24, 0, 0]; }); await p.waitForTimeout(1300);
-  ok(await p.$eval('#crnTxt', e => e.textContent) === 'Right, 0.31 g, 24 mph going in: no understeer or oversteer.', 'clean corner');
+  await p.evaluate(() => { FAKEBOX.bal = undefined; FAKEBOX.balI = [340, 3, -1, 0.31, 24, 0, 0, 12, 0, 0, 0]; }); await p.waitForTimeout(1300);
+  ok(await p.$eval('#crnTxt', e => e.textContent) === 'Right, 0.31 g, 24 mph going in: no understeer or oversteer. Peaks: understeer 12%, oversteer 0%.', 'under the limit: peak still shown');
 
   // drives: new figures, and drives saved before v39 without them
   await p.click('nav button[data-tab=trips]');

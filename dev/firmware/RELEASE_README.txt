@@ -52,7 +52,9 @@ What's on the screen
 --------------------
 - Gauges: rpm, speed, gear, coolant, intake air, battery volts, ignition advance, throttle, manifold vacuum,
   brake pressure, fuel (% and gallons), mpg (right now and this drive), and outside temperature.
-- Warnings are always words, never just a color: CHECK, BRAKE, SHIFT, UPSHIFT, TC OFF, LOW FUEL, LOW VOLTS.
+- Warnings are always words, never just a color: CHECK, BRAKE, SHIFT, UPSHIFT, TC OFF, ESC, ABS,
+  LOW FUEL, LOW VOLTS.
+- ESC / ABS show for a moment when the car's own stability / traction control or ABS steps in.
 - LOW VOLTS means the alternator isn't charging (engine running) or the battery is low (engine off).
   Setup > Bench & system > System info shows the battery voltage at the last engine start.
 - Air-fuel ratio: System info says whether your engine computer can report it. The box asks once, with

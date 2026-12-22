@@ -176,7 +176,7 @@
     <section>
       <h2 class="qh">Last corner <button type="button" class="qbtn" data-q="hBal" aria-label="Explain">?</button></h2>
       <p class="hint" id="crnTxt">No corner yet. Corners over 0.2 g show up here.</p>
-      <p class="help" id="hBal" hidden>Balance compares how much the car turns with how much the steering wheel asks for. Understeer: it turns less than you ask, the front tires are sliding and the car runs wide. Oversteer: it turns more than you ask, the rear is stepping out. Past the marks at 25% for a moment, it gets its name. Under 10 mph or 0.15 g it reads STRAIGHT. The box learns your car's normal steering from gentle curves and remembers it, so the first drives are the least exact. Each drive's totals are on the Drives tab.</p>
+      <p class="help" id="hBal" hidden>Balance compares how much the car turns with how much the steering wheel asks for. Understeer: it turns less than you ask, the front tires are sliding and the car runs wide. Oversteer: it turns more than you ask, the rear is stepping out. Past the marks at 15% for a moment, it gets its name. ESC and ABS show when the car's own stability control or ABS steps in. A corner with either one always counts as a slide, whichever way it leaned. Under 10 mph or 0.15 g it reads STRAIGHT. The box learns your car's normal steering from gentle curves and remembers it, so the first drives are the least exact. Each drive's totals are on the Drives tab.</p>
     </section>
     <section id="shiftSec">
       <h2 id="shTitle">Last shift</h2>
@@ -548,14 +548,21 @@ function renderPanel(p, vals, advance) {
   }
   // upshift reminder (v36 firmware): blinking amber tag with the word, top right of the RPM box; with TC off
   // it takes turns with the TC OFF tag
-  const upTag = p === gauges && D.up && upBlinkOn() && Date.now() - lastMsg < 1500;
+  // ESC / ABS (v42 firmware) come first: that spot shows the word for a moment, then goes back to the others
+  const slip = p === gauges ? slipWord() : '';
+  if (slip) {
+    const tw = textWidth(slip, 2), tx = 136 - 6 - tw - 8;
+    fr(p, tx, 4, tw + 8, 20, '#ffb000');
+    drawText(p, slip, tx + 4, 7, 2, BLACK);
+  }
+  const upTag = p === gauges && !slip && D.up && upBlinkOn() && Date.now() - lastMsg < 1500;
   if (upTag) {
     const tw = textWidth('UPSHIFT', 2), tx = 136 - 6 - tw - 8;
     fr(p, tx, 4, tw + 8, 20, '#ffb000');
     drawText(p, 'UPSHIFT', tx + 4, 7, 2, BLACK);
   }
   // traction control off: amber tag with the words, top right of the RPM box (v27 firmware)
-  if (p === gauges && !upTag && D.tc === 0 && Date.now() - lastMsg < 1500) {
+  if (p === gauges && !slip && !upTag && D.tc === 0 && Date.now() - lastMsg < 1500) {
     const tw = textWidth('TC OFF', 2), tx = 136 - 6 - tw - 8;
     fr(p, tx, 4, tw + 8, 20, '#ffb000');
     drawText(p, 'TC OFF', tx + 4, 7, 2, BLACK);
@@ -956,7 +963,8 @@ function anDraw(c, dt, ts, L, sw) {
   // warning lamps: the word is the signal, the color is extra
   anLamp(c, 8, 8, 66, 22, 'CHECK', L && D.mil, '#ffb000', '#000');
   anLamp(c, 286, 8, 66, 22, 'BRAKE', L && D.brake, '#e0281e', '#fff');
-  if (D.tc != null || !L) anLamp(c, 8, 34, 66, 22, 'TC OFF', L && D.tc === 0, '#ffb000', '#000');
+  if (slipWord()) anLamp(c, 8, 34, 66, 22, slipWord(), true, '#ffb000', '#000');      // v42: for a moment, in the TC OFF spot
+  else if (D.tc != null || !L) anLamp(c, 8, 34, 66, 22, 'TC OFF', L && D.tc === 0, '#ffb000', '#000');
   if (L && D.vlow && has(D.volt)) anLamp(c, AN.volt.cx - 28, AN.volt.cy + 22, 56, 16, 'LOW ' + D.volt.toFixed(1), true, '#ffb000', '#000');   // v40: over the dial's window
   if (D.fuel != null || !L) anLamp(c, 286, 34, 66, 22, 'LOW FUEL', L && D.flow, '#ffb000', '#000');
 
@@ -978,7 +986,8 @@ const VN = 40;                                         // tach segments, 200 rpm
 const VRED = Math.round(6500 / 200);                   // first redline segment
 const vx = t => 16 + 326 * t, ve = t => 1 - (1 - t) * (1 - t);
 const vyb = t => 170 - 104 * ve(t), vth = t => 20 + 30 * t;
-const VTT = [['CHECK', 16, 12], ['BRAKE', 84, 12], ['SHIFT', 16, 38], ['LISTEN', 84, 38], ['TC OFF', 16, 64], ['LOW FUEL', 84, 64, 1.15], ['UPSHIFT', 16, 90, 1.2], ['LOW VOLT', 89, 331, 1.15]];   // LOW VOLT sits right above the VOLT readout
+const VTT = [['CHECK', 16, 12], ['BRAKE', 84, 12], ['SHIFT', 16, 38], ['LISTEN', 84, 38], ['TC OFF', 16, 64], ['LOW FUEL', 84, 64, 1.15], ['UPSHIFT', 16, 90, 1.2], ['LOW VOLT', 89, 331, 1.15],
+  ['ESC', 128, 160, 1.15, 29], ['ABS', 159, 160, 1.15, 29]];   // LOW VOLT sits right above the VOLT readout
 const VBARS = [
   { k: 'ect', lab: 'COOL', lo: 100, hi: 260, warn: 230, fmt: v => num(v) },
   { k: 'iat', lab: 'IAT', lo: -20, hi: 140, fmt: v => num(v) },
@@ -1075,7 +1084,7 @@ function vfStatic(c, gl) {
   vfBox(litDim, 244, 190, 100, 146);
   vfText(litDim, 'GEAR', 294 - vfTW('GEAR', 1.6) / 2, 197, 1.6);
   vfCells(gC, 1, 265, 222, 52, 100, 12, 0);
-  for (const [s, x, y, k = 1.4] of VTT) { vfBox(gC, x, y, 60, 20); vfText(gC, s, x + 30 - vfTW(s, k) / 2, y + 9.9 - 3.5 * k, k); }
+  for (const [s, x, y, k = 1.4, w = 60] of VTT) { vfBox(gC, x, y, w, 20); vfText(gC, s, x + w / 2 - vfTW(s, k) / 2, y + 9.9 - 3.5 * k, k); }
   VBARS.forEach((b, i) => {
     const x = VB.x0 + i * VB.pitch;
     vfCells(gC, 3, x + 8, VB.vy, 9, 20, 2.6, 3, true);
@@ -1130,10 +1139,10 @@ function vfDraw(c, dt, ts, L, sw) {
   vfDigit(gp, has(D.gear) && D.gear > 0 ? String(D.gear) : '-', 265, 222, 52, 100, 12);
 
   // warning words
-  const on = { CHECK: L && D.mil, BRAKE: L && D.brake, SHIFT: shift, LISTEN: L && D.lo, 'TC OFF': L && D.tc === 0, 'LOW FUEL': L && D.flow, UPSHIFT: L && D.up && upBlinkOn(), 'LOW VOLT': L && D.vlow };
-  for (const [s, x, y, k = 1.4] of VTT) if (on[s]) {
+  const on = { CHECK: L && D.mil, BRAKE: L && D.brake, SHIFT: shift, LISTEN: L && D.lo, 'TC OFF': L && D.tc === 0, 'LOW FUEL': L && D.flow, UPSHIFT: L && D.up && upBlinkOn(), 'LOW VOLT': L && D.vlow, ESC: slipWord().includes('ESC'), ABS: slipWord().includes('ABS') };
+  for (const [s, x, y, k = 1.4, w = 60] of VTT) if (on[s]) {
     const P = s === 'LISTEN' ? C1 : A1;
-    vfBox(P, x, y, 60, 20); vfText(P, s, x + 30 - vfTW(s, k) / 2, y + 9.9 - 3.5 * k, k);
+    vfBox(P, x, y, w, 20); vfText(P, s, x + w / 2 - vfTW(s, k) / 2, y + 9.9 - 3.5 * k, k);
   }
 
   // bar graphs with readouts
@@ -1182,6 +1191,10 @@ function drawBall(p, b) {
     fr(p, x - 2, y - 2, 4, 4, '#' + v + v + v);
   });
   if (D.lat != null) { const [x, y] = pos(D.lat, D.lon); fr(p, x - 6, y - 6, 12, 12, WHITE); }
+  if (slipWord()) {                                   // v42: ESC / ABS, top right
+    const w = textWidth(slipWord(), 2) + 8, x = b.x + b.w - 6 - w;
+    fr(p, x, b.y + 4, w, 20, '#ffb000'); drawText(p, slipWord(), x + 4, b.y + 7, 2, BLACK);
+  }
   drawText(p, 'BRAKE', cx - 14, b.y + 22, 1, '#8c8c8c');
   drawText(p, 'ACCEL', cx - 14, b.y + b.h - 12, 1, '#8c8c8c');
 }
@@ -1198,7 +1211,7 @@ function balSee(j) {
 function drawBal(p, b) {
   const L = Date.now() - lastMsg < 1500, cx = b.x + b.w / 2, half = 164, y = b.y + 42, h = 16;
   fr(p, cx - half, y, half * 2, h, '#3a3a3a');
-  for (const q of [-0.25, 0.25]) fr(p, cx + q * half - 0.5, y - 3, 1, h + 6, '#8c8c8c');      // called a slide past these
+  for (const q of [-0.15, 0.15]) fr(p, cx + q * half - 0.5, y - 3, 1, h + 6, '#8c8c8c');      // called a slide past these
   if (L && D.balp != null) {
     const w = Math.max(2, Math.abs(D.balp) / 100 * half);
     fr(p, D.balp >= 0 ? cx : cx - w, y, w, h, WHITE);
@@ -1342,14 +1355,32 @@ $('#fillBtn').addEventListener('click', async () => {
   } catch (e) { toast('Not sent: no connection'); }
 });
 
-// Last corner (v39 firmware): D.bal = seconds of curves learned from, count, 1 left / -1 right, g, mph going in, under %, over %
+// Last corner (v39 firmware): D.bal = seconds of curves learned from, count, 1 left / -1 right, g, mph going in, under %,
+// over % (0 = didn't count), and since v42 the peaks either way, counted or not, seconds of ESC, seconds of ABS
+const secs = s => `${s.toFixed(s < 0.095 ? 2 : 1)} s`;
+function cornerTxt(b) {
+  const at = `${b[2] > 0 ? 'Left' : 'Right'}, ${b[3].toFixed(2)} g, ${b[4]} mph going in`;
+  if (b.length < 11) {
+    const slip = [b[5] ? `understeer up to ${b[5]}%` : '', b[6] ? `oversteer up to ${b[6]}%` : ''].filter(Boolean).join(', ');
+    return `${at}: ${slip || 'no understeer or oversteer'}.`;
+  }
+  const what = [b[5] ? 'understeer' : '', b[6] ? 'oversteer' : ''].filter(Boolean).join(' and ') || 'no understeer or oversteer';
+  return `${at}: ${what}. Peaks: understeer ${b[7]}%, oversteer ${b[8]}%.` + (b[9] ? ` ESC ${secs(b[9])}.` : '') + (b[10] ? ` ABS ${secs(b[10])}.` : '');
+}
 function cornerShow() {
   const b = D.bal;
   if (!b) return;
-  const slip = [b[5] ? `understeer up to ${b[5]}%` : '', b[6] ? `oversteer up to ${b[6]}%` : ''].filter(Boolean).join(', ');
   const learned = b[0] < 60 ? ' The box is still learning your steering: a few gentle curves do it.' : '';
-  $('#crnTxt').textContent = (b[1] ? `${b[2] > 0 ? 'Left' : 'Right'}, ${b[3].toFixed(2)} g, ${b[4]} mph going in: ${slip || 'no understeer or oversteer'}.`
-    : 'No corner yet. Corners over 0.2 g show up here.') + learned;
+  $('#crnTxt').textContent = (b[1] ? cornerTxt(b) : 'No corner yet. Corners over 0.2 g show up here.') + learned;
+}
+
+// ESC / ABS (v42 firmware): the car's own traction / stability control or ABS stepped in. It lasts a tenth of a second or
+// so, so the word stays 2.5 s.
+const slipT = { esc: 0, abs: 0 };
+function slipSee(j) { for (const k in slipT) if (j[k]) slipT[k] = Date.now(); }
+function slipWord() {
+  if (Date.now() - lastMsg >= 1500) return '';
+  return ['esc', 'abs'].filter(k => Date.now() - slipT[k] < 2500).map(k => k.toUpperCase()).join(' ');
 }
 
 let vlowWas = 0;
@@ -1360,7 +1391,7 @@ function voltSay(j) {                       // v40: say it once when it starts
 }
 
 function onData(j) {
-  balSee(j); voltSay(j);
+  balSee(j); voltSay(j); slipSee(j);
   tcShow(j);
   fuelShow();
   if (j.lat != null) {
@@ -1386,6 +1417,7 @@ function statusLine() {
   if (!live) return s + btStatus();
   s += `<b>${D.demo ? 'DEMO' : D.st}</b>`;
   if (D.mil) s += `<span class="cel">CEL${D.dtcn ? ' ' + D.dtcn : ''}</span>`;
+  if (slipWord()) s += `<span class="cel">${slipWord()}</span>`;
   s += `  ${D.fps ?? 0} fr/s`;
   if (D.lo) s += '  listen-only';
   if (D.ot) s += '  other scan tool: polling paused';
@@ -1402,8 +1434,8 @@ function statusLine() {
 // characteristic. Every notification is [kind][flags][payload], flags 0x40 first piece,
 // 0x80 last piece, low 6 bits a running piece number. Kinds: 1 live data, 2 strip pixels,
 // 3 reply "<id> <code> <body>", 4 box info JSON, 5 file data (4-byte offset, then the bytes).
-const PAGE_VER = '2026-12-22 v31';
-const FW_WANT = 41;                      // box firmware this page was made for (Setup says so when the box is older)
+const PAGE_VER = '2026-12-22 v32';
+const FW_WANT = 42;                      // box firmware this page was made for (Setup says so when the box is older)
 const BLE_NAME = 'ESP-OBD';
 const BLE_SVC = '251bd19c-5681-4e39-a7d2-a72479e263ed';
 const BLE_TX  = '9e4e5595-8349-4640-8bad-6d1fff01095c';   // box -> phone
@@ -1531,6 +1563,8 @@ function decodeLive(m) {
   } else { j.fgal = j.fuel = null; j.flow = 0; }
   j.up = m.length >= 68 ? dv.getUint8(67) & 1 : 0;   // v36 firmware: upshift reminder
   j.vlow = m.length >= 77 ? (dv.getUint8(67) >> 3) & 3 : 0;   // v40: low volts, 1 not charging, 2 battery low (engine off)
+  j.esc = m.length >= 77 ? (dv.getUint8(67) >> 5) & 1 : 0;    // v42: traction / stability control stepping in, ABS working
+  j.abs = m.length >= 77 ? (dv.getUint8(67) >> 6) & 1 : 0;
   if (m.length >= 77) {                         // v39 firmware: fuel use, mpg now / this drive, outside temp, balance
     const v = (at, sc) => { const x = dv.getInt16(at, true); return x === -32768 ? null : x / sc; };
     j.gph = v(68, 100); j.mpg = v(70, 10); j.dmpg = v(72, 10); j.oat = v(74, 10);

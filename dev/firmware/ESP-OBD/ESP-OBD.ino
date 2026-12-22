@@ -45,7 +45,7 @@
 #include "webpage.h"
 
 // ===================== names / network =====================
-#define FW_VERSION "2026-12-22 v41"
+#define FW_VERSION "2026-12-22 v42"
 #define HOSTNAME  "esp-obd"        // http://esp-obd.local, OTA port name
 #define AP_SSID   "ESP-OBD"
 #define AP_PASS   "your-password"  // WPA2, 8+ characters: set your own (public copy)
@@ -377,13 +377,22 @@ BalFit   balFit = {0, {0, 0, 0}, 0, 0, 0, 0, 0, 0};
 float    balA = 35.0f, balB = 0.080f; // normal steering: wheel deg = yaw deg/s x (balA / v + balB x v), v in m/s
 int8_t   balPct = -128;               // + understeer, - oversteer, %; -128 = not cornering
 uint8_t  balState = 0;                // 0 neutral, 1 understeer, 2 oversteer
-uint8_t  crnN = 0, crnUs = 0, crnOs = 0, crnMph = 0;   // last corner: count, understeer %, oversteer %, speed in
+uint8_t  crnN = 0, crnUs = 0, crnOs = 0, crnMph = 0;   // last corner: count, understeer %, oversteer % (0 = not counted), speed in
+uint8_t  crnPkU = 0, crnPkO = 0;      // v42: highest balance either way, counted or not, %
+float    crnEsc = 0, crnAbs = 0;      // v42: seconds of ESC / ABS in it
 int8_t   crnDir = 0;                  // 1 left, -1 right
 float    crnG = 0;
 // traction control (v27, confirmed Dec 3). Status works listen-only:
 //   0x212 b4 bit 0 = TC on (10 Hz), backed by 0x211 b5 (0x48 on, 0x00 off, 100 Hz; changes ~60 ms after a request).
 // The radio's menu asks with 0x1A1 (event only, no counter/checksum): a command, then all zeros 23 ms later.
 //   off: 0C 01 40 00 00 00 00 00     on: 08 02 80 00 00 00 00 00
+// v42: 0x211 b4 says when the ABS module steps in (0x48 = it doesn't). All seen Dec 22, still "probable":
+//   bit 2 (0x4C) traction / stability control ("ESC" here), once: braked the spinning front wheel and cut the throttle
+//   for 0.1 s, with TC switched off in the menu.   bit 5 (0x68) ABS, twice: braking hard into a turn, and a straight panic stop.
+// [0] = ESC, [1] = ABS
+uint32_t slipN[2] = {0, 0};           // frames with the flag since the box started, 10 ms each
+uint32_t slipT[2] = {0, 0};           // last one
+bool     slipRow[2] = {false, false}; // seen since the last recording row: 0.1 s would fall between two rows
 uint8_t  tc212 = 0, tc211 = 0;
 uint32_t tc212T = 0, tc211T = 0, radio1A1T = 0;
 const uint32_t TC_AUTO_DELAY_MS = 8000;   // "Turn TC off at every start" waits this long after the engine starts (v29)
@@ -1376,6 +1385,7 @@ void canRx() {
       tc212 = m.data[4]; tc212T = now;
     } else if (id == 0x211 && m.data_length_code >= 6) {     // ABS/ESC status: b5 0x48 = TC on, 0x00 = off (v27)
       tc211 = m.data[5]; tc211T = now;
+      slipSee(m.data[4], now);                               // b4: ABS / ESC working (v42)
     } else if (id == 0x1A1) {                                // the radio asking for a TC change (v27)
       radio1A1T = now;
     } else if (id == 0x433 && m.data_length_code >= 4) {     // hand brake, 10 Hz (v30)
@@ -1993,7 +2003,7 @@ void driveShift(float dur, float drop, bool heel) {
   if (heel) dHeel++;
 }
 
-void driveCorner(uint8_t us, uint8_t os) {   // v39: a corner over 0.2 g ended; its understeer / oversteer %, 0 = none
+void driveCorner(uint8_t us, uint8_t os) {   // v39: a corner over 0.2 g ended; its understeer / oversteer %, 0 = not counted
   if (!dActive) return;
   dCorners++;
   dUsMax = max(dUsMax, us); dOsMax = max(dOsMax, os);
@@ -2502,7 +2512,8 @@ const char LOG_COLS[] =
   "ms,rpm,mph,coolant_F,iat_F,adv_deg,tps_pct,load_pct,volts,stft_pct,ltft_pct,gear,lon_g,lat_g,mark,fl_mph,fr_mph,rl_mph,rr_mph,"
   "pedal_pct,gear_pcm,acc_car_lon,acc_car_lat,imu_lon,imu_lat,brake,clutch,steer_deg,steer_raw,yaw_raw,yaw2_raw,"
   "brkp_20f,brkp_212,map_kpa,tc_on,hand_brake,fuel_raw,fuel_pct,fuel_gal,upshift,"
-  "gal_per_h,mpg,drive_mpg,outside_f,balance_pct,torque_raw";      // v39
+  "gal_per_h,mpg,drive_mpg,outside_f,balance_pct,torque_raw,"      // v39
+  "esc,abs";                                                       // v42
 
 void openLog() {                         // starts a recording (.rec)
   if (logF || !sdMount()) return;
@@ -2513,6 +2524,7 @@ void openLog() {                         // starts a recording (.rec)
   logStart = capFlushAt = millis();
   markN = 0;
   markPending = false;
+  slipRow[0] = slipRow[1] = false;
   String h = "format=ESP-OBD recording 1\nfw=" FW_VERSION "\n";
   h += "start_unix=" + String((unsigned long)(timeSet ? time(nullptr) : 0)) + "\n";
   h += "tz_offset_min=" + String(tzOffMin) + "\n";
@@ -2543,7 +2555,7 @@ void closeLog() {
 void logTick(uint32_t now) {
   if (!logF || now - lastLogLine < 1000u / cfg.logHz) return;
   lastLogLine = now;
-  char line[440];
+  char line[480];
   int n = snprintf(line, sizeof line, "%lu", (unsigned long)(now - logStart));
   for (int i = 0; i < P_LOGN; i++) {
     if (fresh(i)) n += snprintf(line + n, sizeof line - n, ",%.*f", PID_DEC[i], pv[i]);
@@ -2584,6 +2596,7 @@ void logTick(uint32_t now) {
   col(oatOk(), ",%.1f", oatF());             // outside temperature (0x430 b2-3)
   col(balPct != -128, ",%.0f", balPct);      // + understeer, - oversteer, blank = straight
   col(ok(tqT), ",%.0f", tqRaw);              // engine torque, raw (0x200 b4-5 - 10000)
+  for (int i = 0; i < 2; i++) { col(ok(tc211T), ",%.0f", slipRow[i] ? 1 : 0); slipRow[i] = false; }   // v42: ESC, ABS at any time since the last row
   recText(0x10, line, n);
 }
 
@@ -2613,7 +2626,9 @@ void exitRun() {
 // Speed comes from the rear wheels, which only roll, so front wheelspin can't fool it (hand brake up: 0x201).
 const float BAL_A0 = 35.0f, BAL_B0 = 0.080f;
 const float BAL_MIN_G = 0.15f, BAL_MIN_MPH = 10;   // less than this (asked for or real) counts as straight
-const float BAL_LIMIT = 25;                        // % to call it understeer / oversteer, for 0.3 s / 0.25 s
+// % to call it understeer / oversteer, and for how long. v42: was 25 % for 0.3 s, which missed real power understeer that
+// peaked at 25 for 0.2 s (Dec 22). Ordinary driving that day stayed within -8 and +12.
+const float BAL_LIMIT = 15, BAL_HOLD_MS = 200;
 float yawZero = 32530, balOfs = 0;                 // yaw at a standstill, wheel angle driving straight
 
 void balReset() {                                  // defaults, weighted like 20 s of curves at 16 and 67 mph
@@ -2649,10 +2664,41 @@ void balSave() {
   prefs.putBytes("balfit", &balFit, sizeof balFit);
 }
 
+// v42: ABS / ESC flags, 100 Hz. One frame alone doesn't count (a single 0x4C showed up in the middle of the ABS stop).
+void slipSee(uint8_t b4, uint32_t now) {
+  static uint8_t row[2] = {0, 0};
+  bool moving = fresh(P_SPD, 1000) && pv[P_SPD] >= 2;       // not during the key-on self-test
+  for (int i = 0; i < 2; i++) {
+    if (!moving || !(b4 & (i ? 0x20 : 0x04))) { row[i] = 0; continue; }
+    if (row[i] < 255) row[i]++;
+    if (row[i] < 2) continue;
+    slipN[i] += row[i] == 2 ? 2 : 1;
+    slipT[i] = now; slipRow[i] = true;
+  }
+}
+// seconds as text: 0.1 steps, finer below that
+int secTxt(char* b, size_t n, const char* name, float s) { return snprintf(b, n, "%s %.*f s", name, s < 0.095f ? 2 : 1, s); }
+void slipTick(uint32_t now) {                               // one note in the recording per intervention, corner or not
+  static uint32_t seen[2] = {0, 0};
+  static float mph[2];
+  static bool act[2] = {false, false};
+  for (int i = 0; i < 2; i++) {
+    if (slipN[i] == seen[i]) continue;
+    if (!act[i]) { act[i] = true; mph[i] = pv[P_SPD]; }
+    if (now - slipT[i] <= 500) continue;
+    char ev[48];
+    int n = secTxt(ev, sizeof ev, i ? "ABS" : "ESC", (slipN[i] - seen[i]) / 100.0f);
+    n += snprintf(ev + n, sizeof ev - n, " at %.0f mph", mph[i]);
+    recText(0x12, ev, n);
+    seen[i] = slipN[i]; act[i] = false;
+  }
+}
+
 void balTick(uint32_t now) {
   static uint32_t last = 0, stopT = 0, cT = 0, cOnT = 0;
-  static float s1 = 0, s2 = 0, y1 = 0, y2 = 0, bs = 0, usMs = 0, osMs = 0, cPk = 0, cUs = 0, cOs = 0, cMph = 0, cYaw = 0;
-  static bool cOn = false, was = false;
+  static float s1 = 0, s2 = 0, y1 = 0, y2 = 0, bs = 0, usMs = 0, osMs = 0, cPk = 0, pkU = 0, pkO = 0, cMph = 0, cYaw = 0;
+  static uint32_t c0[2];                                    // ESC / ABS frames when the corner began
+  static bool cOn = false, was = false, hitU = false, hitO = false;
   const int NA = 7;
   static float asked[NA], sl = 0;                           // what the wheel asked for, newest 0.3 s
   uint32_t dtm = now - last;
@@ -2661,11 +2707,32 @@ void balTick(uint32_t now) {
   float dt = min(dtm, (uint32_t)200) / 1000.0f;
   if (cfg.demo) return;                                     // demoTick fakes these
   auto lp = [&](float& f, float x, float tau) { f += (x - f) * min(1.0f, dt / (tau + dt)); };
+  // corner over. Counted as understeer / oversteer when it was past the limit, or when ESC or ABS stepped in: then it's
+  // whichever way the balance leaned most.
+  auto corner = [&]() {
+    cOn = false;
+    float esc = (slipN[0] - c0[0]) / 100.0f, ab = (slipN[1] - c0[1]) / 100.0f;
+    bool help = esc > 0 || ab > 0;
+    if (cT - cOnT < 500 && !help) return;
+    if (cPk < 0.2f && !hitU && !hitO && !help) return;
+    uint8_t u = (uint8_t)lroundf(pkU), o = (uint8_t)lroundf(pkO);
+    if (help && !hitU && !hitO) { hitU = u > o; hitO = o > u; }
+    crnN++; crnG = cPk; crnMph = (uint8_t)min(255.0f, cMph); crnDir = cYaw >= 0 ? 1 : -1;
+    crnPkU = u; crnPkO = o; crnUs = hitU ? u : 0; crnOs = hitO ? o : 0; crnEsc = esc; crnAbs = ab;
+    driveCorner(crnUs, crnOs);
+    char ev[144];
+    int n = snprintf(ev, sizeof ev, "Corner %s: %.2f g, %u mph in, understeer %u%% peak%s, oversteer %u%% peak%s", crnDir > 0 ? "left" : "right",
+                     crnG, crnMph, u, hitU ? " (counted)" : "", o, hitO ? " (counted)" : "");
+    if (esc > 0) n += secTxt(ev + n, sizeof ev - n, ", ESC", esc);
+    if (ab > 0) n += secTxt(ev + n, sizeof ev - n, ", ABS", ab);
+    recText(0x12, ev, n);
+  };
   bool ok = steerT && now - steerT < 300 && yaw2T && now - yaw2T < 300 && fresh(P_SPD, 500);
   bool rear = whlT && now - whlT < 300 && !hbOn();
   float mph = !ok ? 0 : rear ? (whl[2] + whl[3]) / 2 : pv[P_SPD];
   if (!ok || mph < 1) {
-    balPct = -128; balState = 0; cOn = was = false;
+    if (cOn) corner();                                      // v42: braked to a stop out of it (was dropped before)
+    balPct = -128; balState = 0; was = false;
     if (ok && mph < 0.1f && pv[P_SPD] < 0.1f) {             // standing still: the yaw sensor's zero
       if (!stopT) stopT = now;
       else if (now - stopT > 1000) lp(yawZero, yaw2Raw, 1);
@@ -2691,24 +2758,14 @@ void balTick(uint32_t now) {
     lp(bs, constrain(off / max(fabsf(ask), fabsf(y2)) * 100, -100.0f, 100.0f), 0.1f);
     usMs = bs >= BAL_LIMIT ? usMs + dtm : 0; osMs = bs <= -BAL_LIMIT ? osMs + dtm : 0;
     balPct = (int8_t)lroundf(bs);
-    balState = usMs >= 300 ? 1 : osMs >= 250 ? 2 : 0;
-    if (!cOn) { cOn = true; cOnT = now; cPk = cUs = cOs = cYaw = 0; cMph = mph; }
+    balState = usMs >= BAL_HOLD_MS ? 1 : osMs >= BAL_HOLD_MS ? 2 : 0;
+    if (!cOn) { cOn = true; cOnT = now; cPk = pkU = pkO = cYaw = 0; cMph = mph; hitU = hitO = false; c0[0] = slipN[0]; c0[1] = slipN[1]; }
     cT = now; cYaw += y2 * dt;
     cPk = max(cPk, gOk() ? min(fabsf(latG), 1.5f) : gIs);
-    if (balState == 1) cUs = max(cUs, bs);
-    if (balState == 2) cOs = max(cOs, -bs);
+    pkU = max(pkU, bs); pkO = max(pkO, -bs);
+    hitU |= balState == 1; hitO |= balState == 2;
   } else { bs = usMs = osMs = 0; balPct = -128; balState = 0; }
-  if (cOn && now - cT > 600) {                              // corner over
-    cOn = false;
-    if (cT - cOnT >= 500 && (cPk >= 0.2f || cUs || cOs)) {
-      crnN++; crnG = cPk; crnMph = (uint8_t)min(255.0f, cMph); crnDir = cYaw >= 0 ? 1 : -1;
-      crnUs = (uint8_t)lroundf(cUs); crnOs = (uint8_t)lroundf(cOs);
-      driveCorner(crnUs, crnOs);
-      char ev[96];
-      snprintf(ev, sizeof ev, "Corner %s: %.2f g, %u mph in, understeer %u%%, oversteer %u%%", crnDir > 0 ? "left" : "right", crnG, crnMph, crnUs, crnOs);
-      recText(0x12, ev, strlen(ev));
-    }
-  }
+  if (cOn && now - cT > 600) corner();
   // learning: gentle, steady curves only, and nothing far from what it already knows (that would be a slide)
   float rate = fabsf(s2 - s0) / dt;
   if (mph >= 8 && fabsf(y2) >= 2 && gIs < 0.3f && gAsk < 0.4f && rate < 40 && !brakeOn() && !hbOn()) {
@@ -3007,7 +3064,8 @@ void demoTick(uint32_t now) {
   gphNow = phase == 0 ? 0.2f : phase == 1 ? rpm / 1100 : phase == 2 ? 1.9f : 0;      // v39: made-up mpg and balance
   mpgNow = mph < 3 ? -1 : gphNow < 0.02f ? 99.9f : min(99.9f, mph / gphNow);
   balPct = phase == 2 ? (int8_t)lroundf(38 * sinf(now / 600.0f)) : -128;
-  balState = balPct >= 25 ? 1 : balPct != -128 && balPct <= -25 ? 2 : 0;
+  balState = balPct == -128 ? 0 : balPct >= BAL_LIMIT ? 1 : balPct <= -BAL_LIMIT ? 2 : 0;
+  if (balPct != -128 && abs(balPct) >= 35) slipT[balPct > 0 ? 0 : 1] = now;          // v42: shows ESC, then ABS
 }
 
 // ===================== Bluetooth: sending =====================
@@ -3143,8 +3201,9 @@ void blePutLive(uint32_t now) {
   i16(gal, 100, fo);
   b[n++] = fo ? (uint8_t)(lroundf(gal * 100 / TANK_GAL) | (!cfg.demo && fuelRaw <= FUEL_LOW_RAW ? 0x80 : 0)) : 0xFF;
   // byte 67: bit 0 upshift reminder (v36), bits 1-2 balance (v39: 1 understeer, 2 oversteer), bits 3-4 low volts
-  // (v40: 1 not charging, 2 battery low with the engine off)
-  b[n++] = (upRemind ? 1 : 0) | (balState << 1) | ((!cfg.demo && bcFresh(P_VOLT) ? voltLow : 0) << 3);
+  // (v40: 1 not charging, 2 battery low with the engine off), bits 5-6 ESC / ABS working (v42, on for at least 0.3 s)
+  b[n++] = (upRemind ? 1 : 0) | (balState << 1) | ((!cfg.demo && bcFresh(P_VOLT) ? voltLow : 0) << 3) |
+           (slipT[0] && now - slipT[0] < 300 ? 0x20 : 0) | (slipT[1] && now - slipT[1] < 300 ? 0x40 : 0);
   // v39, bytes 68-76 (packet is 77 bytes): gal/h x100, mpg now x10, mpg this drive x10, outside F x10, balance %
   i16(gphNow, 100, gphNow >= 0);     i16(mpgNow, 10, mpgNow >= 0);
   float dm = cfg.demo ? 31.4f : dMpgNow();
@@ -3175,13 +3234,14 @@ void bleTick(uint32_t now) {
       int n = snprintf(j, sizeof j,
         "{\"log\":\"%s\",\"mode\":\"Bluetooth\",\"ssid\":\"%s\",\"ip\":\"192.168.4.1\",\"host\":\"%s.local\",\"cli\":0,"
         "\"fw\":\"%s\",\"mtu\":%u,\"files\":1,\"bt\":[%lu,%lu,%lu,%lu],\"tank\":[%.1f,%.2f,%.1f,%.1f,%.0f],"
-        "\"econ\":[%.2f,%.1f,%d],\"bal\":[%.0f,%u,%d,%.2f,%u,%u,%u],\"bat\":[%.1f,%.1f],"
+        "\"econ\":[%.2f,%.1f,%d],\"bal\":[%.0f,%u,%d,%.2f,%u,%u,%u,%u,%u,%.2f,%.2f],\"bat\":[%.1f,%.1f],"
         "\"pids\":[%d,%lu,%lu,%lu,%lu]}",
         logName[0] ? logName + 1 : "", AP_SSID, HOSTNAME, FW_VERSION, (unsigned)bleMtu,
         (unsigned long)bleBusyN, (unsigned long)bleDropN, (unsigned long)bleBigBytes, (unsigned long)bleBigMs,
         tank.miles, tankUsed(), tankMpg(), tank.lastMpg, tankRange(),    // v32 tank: mi, gal used, mpg, last tank mpg, range
         kFuel(), econLearned(), fuelReal(now) ? 1 : 0,                   // v39: live mpg correction, gallons it's matched against; 1 = real fuel count (v41)
-        balFit.secs, crnN, crnDir, crnG, crnMph, crnUs, crnOs,           // seconds learned; last corner: count, 1 left, g, mph, %, %
+        balFit.secs, crnN, crnDir, crnG, crnMph, crnUs, crnOs,           // seconds learned; last corner: count, 1 left, g, mph, %, % (0 = not counted)
+        crnPkU, crnPkO, crnEsc, crnAbs,                                  // v42: its peaks either way, %; seconds of ESC, ABS
         startRest, startMin,                                             // v40: volts before the last start, lowest cranking (-1 = not seen)
         pidSupNext() < 0 ? 1 : pidSupFail ? 2 : 0,                       // v41: 1 = lists read, 2 = no answer; lists 00 20 40 60 (0 = not known)
         (unsigned long)pidSup.m[0], (unsigned long)pidSup.m[1], (unsigned long)pidSup.m[2], (unsigned long)pidSup.m[3]);
@@ -3823,6 +3883,7 @@ void loop() {
   tankTick(now);
   econTick(now);
   balTick(now);
+  slipTick(now);
   upTick(now);
   timerTick(now);
   dimTick(now);

@@ -32,7 +32,9 @@ The **Strip** button at the top turns the windshield LEDs on or off.
 
 - **Gauges:** rpm, speed, gear, coolant, intake air, battery volts, ignition advance, throttle, manifold
   vacuum, brake pressure, fuel (% and gallons), mpg (right now and this drive), and outside temperature.
-- **Warnings** are always words, never just a color: CHECK, BRAKE, SHIFT, UPSHIFT, TC OFF, LOW FUEL, LOW VOLTS.
+- **Warnings** are always words, never just a color: CHECK, BRAKE, SHIFT, UPSHIFT, TC OFF, ESC, ABS, LOW FUEL,
+  LOW VOLTS.
+- **ESC / ABS** show for a moment when the car's own stability / traction control or ABS steps in.
 - **LOW VOLTS** means the alternator isn't charging (engine running) or the battery is low (engine off). Setup > Bench &
   system > System info shows the battery voltage at the last engine start.
 - **Air-fuel ratio:** System info says whether your engine computer can report it. The box asks once, with Transmit on, the
@@ -42,7 +44,7 @@ The **Strip** button at the top turns the windshield LEDs on or off.
 - **MPG** comes from the engine computer's own count of the fuel it injects, corrected against the fuel gauge, so it gets
   better over the first tanks.
 - **Balance** (G-meter tab) says whether the car turns less (understeer) or more (oversteer) than the steering wheel asks
-  for. It learns the car's normal steering by itself in gentle curves.
+  for. It learns the car's normal steering by itself in gentle curves. **Last corner** shows the peaks, and any ESC or ABS.
 - **Windshield strip:** the rev needle moves across the strip with rpm, colored dots show where each gear will
   land, and the whole strip flashes red at your shift rpm. It dims automatically at night.
 - **Upshift reminder:** cruise too long in a gear when the next one up would still be above 2,200 rpm, and the

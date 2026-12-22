@@ -1,14 +1,14 @@
 # ESP-OBD — developer handoff (read this first in a new chat)
 
 Everything a new chat needs to keep building ESP-OBD exactly like the previous one. Kept current
-with every revision. Last updated: 2026-12-22, firmware v41, page v31.
+with every revision. Last updated: 2026-12-22, firmware v42, page v32.
 
 ## Current versions
 | Piece | Version | Where |
 |---|---|---|
-| Firmware | v41, `FW_VERSION "2026-12-22 v41"`, `CFG_VER 11` | project doc `ESP-OBD_v41.ino` |
+| Firmware | v42, `FW_VERSION "2026-12-22 v42"`, `CFG_VER 11` | project doc `ESP-OBD_v42.ino` |
 | WiFi files page | webpage.h v12 | project doc `webpage.h` |
-| Phone gauge page | v31, `PAGE_VER '2026-12-22 v31'`, sw.js `CACHE 'esp-obd-v17'` | GitHub `veedeess/esp-obd` (GitHub Pages) |
+| Phone gauge page | v32, `PAGE_VER '2026-12-22 v32'`, sw.js `CACHE 'esp-obd-v18'` | GitHub `veedeess/esp-obd` (GitHub Pages) |
 | Dev kit | this doc + the repo's `dev/devkit/` | repo only since Dec 4 (the project's old `devkit/*` copies are no longer updated) |
 | Preview artifact | page + fake box | the user's published artifact titled "ESP-OBD" (find it with list_artifacts; republish to it, only when the user asks) |
 
@@ -95,7 +95,7 @@ I2C GPIO6/7 (mounted on a sloped panel, auto-leveled); SD SPI CS3 MOSI20 SCK8 MI
 status LED GPIO2 active-LOW. 12 V from DLC pin 16 via buck feeds board + strip (strip is always powered:
 parasitic draw is a known limit; the user's answer is the future C5 board). UltraGauge shares the bus on a splitter.
 
-## Firmware architecture (v41)
+## Firmware architecture (v42)
 - **Two boot modes** (BLE + WiFi don't fit in the C3's RAM together): Bluetooth mode (normal, ~80 KB free) and
   Files mode (hotspot ESP-OBD + web server + ArduinoOTA, BLE off, ~77 KB free). Switch via BLE route `/files`
   (RTC_NOINIT `bootMark`, software restart, phone clock kept). Back to BT when the phone leaves the WiFi (20 s),
@@ -171,8 +171,14 @@ parasitic draw is a known limit; the user's answer is the future C5 board). Ultr
   recordings gave the same b) are the starting values; `balLearn()` fits both in gentle curves (< 0.3 g, steady wheel, no
   brakes, within 20-40 % of what it knows) and saves them (`struct BalFit`, NVS "balfit"). The yaw is compared with the
   range asked for in the last 0.3 s, so the car's normal delay never counts. `balPct` + = understeer, - = oversteer,
-  -128 = under 10 mph or 0.15 g. `balState` after 25 % for 0.3 s / 0.25 s. Speed = rear wheels. Each corner over 0.2 g
-  goes in the drive totals and as a note in the recording ("Corner left: 0.46 g, 38 mph in, understeer 28%, ...").
+  -128 = under 10 mph or 0.15 g. `balState` after `BAL_LIMIT` 15 % for `BAL_HOLD_MS` 0.2 s (v42; was 25 % for 0.3 / 0.25 s).
+  Speed = rear wheels. Each corner over 0.2 g goes in the drive totals and as a note in the recording, always with both peaks
+  (v42): "Corner right: 0.70 g, 34 mph in, understeer 25% peak (counted), oversteer 0% peak, ESC 0.1 s". "(counted)" = it
+  was past the limit, or ESC / ABS stepped in during the corner: then the bigger peak decides which (a tie counts as neither).
+- **ESC / ABS (v42)**: 0x211 b4 (normally 0x48), bit 2 = traction / stability control, bit 5 = ABS (confirmed, two stops
+  Dec 22); ESC is probable (seen once). `slipSee()` counts frames (10 ms each, `slipN[0]` ESC, `[1]` ABS), only while moving and from the second frame in
+  a row. Every intervention gets its own note, in a corner or not ("ABS 0.8 s at 46 mph", `slipTick()`). CSV `esc`, `abs` = 1 if
+  it was on at any time since the last row.
 - **DriveSum** grew from 68 to 80 bytes in v39 (fuel, outside temperature, corners); `driveLoad()` converts older saves.
   drives.csv got 8 more columns; `driveCsvUpgrade()` rewrites an older file's first line once and keeps its rows.
 - **Battery volts (v40)**: 0x428 b1 / 10 at 10 Hz (`voltSee()`), ~1 s average that moves in 0.1 V steps with a dead zone
@@ -212,11 +218,11 @@ Live packet (little-endian, int16 0x8000 = no value), 77 bytes:
   3 not accepted), bits 4-7 finished-request count (page toasts each result once)
 - 64-65 fuel gallons x100 (v32, int16), 66 fuel % (0-100) + 0x80 when low, 0xFF = no reading
 - 67 bit 0 upshift reminder (v36), bits 1-2 balance state (v39: 1 understeer, 2 oversteer), bits 3-4
-  low volts (v40: 1 not charging, 2 battery low)
+  low volts (v40: 1 not charging, 2 battery low), bits 5-6 ESC / ABS (v42, held at least 0.3 s)
 - v39: 68-69 gal/h x100, 70-71 mpg now x10, 72-73 mpg this drive x10, 74-75 outside F x10, 76 balance % (int8, -128 = none)
 Info JSON (kind 4) also has `tank:[miles, gal used, mpg (0 = not yet), last tank mpg, range mi (-1 = unknown)]` (v32),
 `econ:[mpg correction, gallons it's matched against, 1 = real fuel count (v41)]` and `bal:[seconds learned, corner count, 1 left / -1 right, g, mph
-going in, understeer %, oversteer %]` (v39), `bat:[volts before the last start, lowest cranking]` (v40, -1 = not seen),
+going in, understeer %, oversteer % (0 = not counted), peak understeer %, peak oversteer %, ESC s, ABS s]` (v39, last four v42), `bat:[volts before the last start, lowest cranking]` (v40, -1 = not seen),
 `pids:[1 read / 2 no answer / 0 not yet, list 00, 20, 40, 60]` (v41, 0 = list not known).
 
 ## .rec recording format
@@ -227,7 +233,7 @@ time_unit_us=10, columns=..., settings=<cfg JSON>), then records `[type u8][t u3
 CSV columns (v24): `ms,rpm,mph,coolant_F,iat_F,adv_deg,tps_pct,load_pct,volts,stft_pct,ltft_pct,gear,lon_g,lat_g,
 mark,fl_mph,fr_mph,rl_mph,rr_mph,pedal_pct,gear_pcm,acc_car_lon,acc_car_lat,imu_lon,imu_lat,brake,clutch,
 steer_deg,steer_raw,yaw_raw,yaw2_raw,brkp_20f,brkp_212,map_kpa,tc_on,hand_brake,fuel_raw,fuel_pct,fuel_gal,upshift,
-gal_per_h,mpg,drive_mpg,outside_f,balance_pct,torque_raw` (tc_on v27, hand_brake v30, fuel v32, upshift v36, last six v39). New columns go at the end.
+gal_per_h,mpg,drive_mpg,outside_f,balance_pct,torque_raw,esc,abs` (tc_on v27, hand_brake v30, fuel v32, upshift v36, six v39, esc/abs v42). New columns go at the end.
 Before v38 a few frames queued just before Record have a time that wrapped to ~42,949 s: `recparse.py` turns those
 into small negative times. v38 leaves them out. Volts have two decimals since v38.
 
@@ -264,6 +270,8 @@ into small negative times. v38 leaves them out. Volts have two decimals since v3
   Test: `devkit/volts.js`; hooks `FAKEBOX.volt/.vlow/.bat`.
 - PID lists (v41): `pidRows()` in System info: Air-fuel ratio (24-2B / 34-3B measured, 44 target), other useful PIDs, raw
   lists. Not read yet = says what's missing (Transmit, other scan tool, engine). Test: `devkit/pids.js`; hook `FAKEBOX.pids`.
+- ESC / ABS (v32): `slipWord()` keeps the word 2.5 s: status line, the TC OFF spot on 8-bit and Analog, two small boxes under the
+  tach on Retro VFD, top right on the G-meter tab. Test: `devkit/slip.js`; hooks `FAKEBOX.esc/.abs`.
 - Strip button in the header shows only while connected (no room next to Connect).
 - Layout (v21, user's design): status line on its own full-width row under the header buttons (never clipped).
   Tabs: Gauges | G-meter | Drives | Setup. Setup groups, in the user's order: Recording, Files & firmware,
@@ -303,7 +311,11 @@ into small negative times. v38 leaves them out. Volts have two decimals since v3
   raw / 4 - 60 C gives 58.1 / 56.8 / 34.2 F for the three recordings (airports 54-57, 54-57, 30). 0x430 b2-3 is used, not
   the raw sensor in 0x433, because that one climbs while parked with a hot engine (62 F at the 57 F stop).
   Balance was tested with the firmware code in a simulated car (no recording has real cornering in it): 0 false calls in
-  1,000 random dry corners up to 0.55 g, snow push and rear slide caught. Not confirmed in the car yet.
+  1,000 random dry corners up to 0.55 g, snow push and rear slide caught.
+- Balance limit 25 -> 15 % and 0.3 -> 0.2 s, peaks in every corner, ESC / ABS count (v42, user's request after the Dec 22 drives):
+  real power understeer peaked at 25 % for 0.2 s and was reported as 0. Ordinary driving that day: -8 to +12 %. Simulated:
+  0 of 2,437 dry corners called below 0.6 g, 37 of 563 between 0.6 and 0.7 g. An emergency swerve at 80 mph can read as
+  oversteer for a moment when the wheel snaps back straight.
 - Audit (v38 / page v28, Dec 22, user asked for a full one). Found and fixed: settings padding (above); a cut-off
   firmware upload left `otaActive` on, so the box froze (no CAN, no strip) and never slept until a power cycle
   (`handleFwDone` isn't called after an abort in core 3.3.12); a 68-byte message copied into 64 bytes on "Read codes"
@@ -375,13 +387,13 @@ Numbers are from the Dec 3 and Dec 11 recordings.
 
 ## Open / possible next items
 - Brake pressure scale unverified (0x212 b6-7 raw/100 assumed bar); 0x20F b0-1 also logged.
+- To confirm in the car (v42): ESC / ABS words and corner notes on a real event.
 - To confirm in the car (v41): the PID lists (System info > Air-fuel ratio), then build a gauge if it's measured. mpg
   against the pump after a full tank.
 - To confirm in the car (v40): an engine start (key on a few seconds first), then System info > Last engine start.
-- To confirm in the car (v39): mpg after the first tank, balance on a real corner.
-- The signals doc doesn't have the Dec 22 finds yet (0x430 b2-3, 0x433 b1-2, 0x428 b1 volts, 0x4F2 b0-2, 0x200 unit,
-  0x280 b2 and 0x420 b2 fuel used, 0x420 b1 distance, 0x201 b2-3 = how fast rpm is changing, 16384 = steady, ~1.25 rpm/s
-  per count, 0x360 b0 = copy of intake air, -40 = C).
+- To confirm in the car (v39): mpg after the first tank.
+- Not in the signals doc yet: 0x420 b1 distance (0.2 m per count), 0x201 b2-3 = how fast rpm is changing (16384 = steady,
+  ~1.25 rpm/s per count), 0x360 b0 = copy of intake air (-40 = C).
 - Engine data only seen by polling: ignition advance (0E), fuel trims (06/07). The engine computer lists PIDs 01, 03-07,
   0B-0F, 11, 13, 15, 1C, 1F, 20 in its first list, and also answers 2F, 42, 45. Its second and third lists (PIDs 20 and
   40) were never requested in these recordings: read them once to see if air-fuel ratio (34 / 44) is there.

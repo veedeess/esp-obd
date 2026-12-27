@@ -1,12 +1,12 @@
 # ESP-OBD — developer handoff (read this first in a new chat)
 
 Everything a new chat needs to keep building ESP-OBD exactly like the previous one. Kept current
-with every revision. Last updated: 2026-12-22, firmware v42, page v32.
+with every revision. Last updated: 2026-12-27, firmware v43, page v32.
 
 ## Current versions
 | Piece | Version | Where |
 |---|---|---|
-| Firmware | v42, `FW_VERSION "2026-12-22 v42"`, `CFG_VER 11` | project doc `ESP-OBD_v42.ino` |
+| Firmware | v43, `FW_VERSION "2026-12-27 v43"`, `CFG_VER 11` | project doc `ESP-OBD_v43.ino` |
 | WiFi files page | webpage.h v12 | project doc `webpage.h` |
 | Phone gauge page | v32, `PAGE_VER '2026-12-22 v32'`, sw.js `CACHE 'esp-obd-v18'` | GitHub `veedeess/esp-obd` (GitHub Pages) |
 | Dev kit | this doc + the repo's `dev/devkit/` | repo only since Dec 4 (the project's old `devkit/*` copies are no longer updated) |
@@ -23,13 +23,13 @@ and `esp-obd-production-pcb.md` (future C5 hardware; the user will not change th
 
 ## The user's rules for this project
 - Every firmware revision: copy the last `.ino` to `ESP-OBD_vN.ino`, make targeted edits only, compile, and send
-  **plain `ESP-OBD_vN.ino` + `ESP-OBD_vN.bin`** (OTA .bin) with SendUserFile (`webpage_vN.h` only when it changed;
-  the user saves it as `webpage.h`). Never `.txt`.
+  **plain `ESP-OBD_vN.ino` + `webpage.h` + `ESP-OBD_vN.bin`** (OTA .bin). All three every time, even if the page did not
+  change (user, Dec 27). The page file is always named `webpage.h`. Never `.txt`.
 - Phone page changes: commit and **push to GitHub directly**, no manual steps for the user.
 - Project docs: per version, write only the new `ESP-OBD_vN.ino` and this handoff (each project write shows as a
   card in the user's chat; they asked to keep it to these two). Replace `webpage.h` only when it changes. The
   dev kit lives in the repo's `dev/devkit/` only. The user deletes old `.ino` docs (this tool can't delete).
-- In chat, send only the `.ino` and `.bin` (SendUserFile); everything else is pushed, but the reply still gives a
+- In chat, send only the `.ino`, `webpage.h` and `.bin`; everything else is pushed, but the reply still gives a
   full change log of everything, pushed parts included.
 - Repo backup: every revision, run `devkit/sync_dev.sh` and push `dev/` (with the page changes, same commit).
   Never commit real secrets, `.bin` files or `.rec` recordings to the repo.
@@ -37,7 +37,9 @@ and `esp-obd-production-pcb.md` (future C5 hardware; the user will not change th
 - Ask before big design changes (AskUserQuestion; the user likes a yes/no box to approve a plan).
 - The user is colorblind: never color-only encoding (labels, line styles, inversion, text). Page is black
   background, grey buttons, white text, buttons right-aligned. Strip preview keeps real colors.
-- Libraries listed at the top of the `.ino`; structs/types near the top (Arduino IDE prototype rule).
+- Libraries listed at the top of the `.ino`, with the exact Library Manager name and author. Every struct, class, enum and
+  typedef goes in the "types" block right after the #includes (user, Dec 27; all moved there in v43). Class bodies stay in
+  their own section, only the class itself is up there.
 - The user is an automotive tech: hardware/diagnostic talk is fine. Not a numbers person: explain math in words.
 - Commits: author `veedeess <ndvadasz@gmail.com>` (set `git config user.name/user.email` in a new workspace), and no
   trailer lines at all: no co-author, no session link (user, Dec 12: the repo should show only them, nothing about
@@ -70,7 +72,7 @@ and `esp-obd-production-pcb.md` (future C5 hardware; the user will not change th
    secrets) is still the one the user flashes.
    The top-level `README.md` is the user-facing front page (no build details); `dev/firmware/RELEASE_README.txt` is
    its plain-text copy attached to every release. When a feature users see changes, update both.
-8. Send the `.ino` + `.bin`; write project docs `ESP-OBD_vN.ino` + this handoff (webpage.h only if changed).
+8. Send the `.ino` + `webpage.h` + `.bin`; write project docs `ESP-OBD_vN.ino` + this handoff (webpage.h only if changed).
 9. The user flashes over OTA: Setup → Files & firmware → "Switch box to WiFi" → join ESP-OBD → "Go to 192.168.4.1"
    → Firmware update.
    Tell them to open the gauge page twice after a page update (service worker).
@@ -95,13 +97,14 @@ I2C GPIO6/7 (mounted on a sloped panel, auto-leveled); SD SPI CS3 MOSI20 SCK8 MI
 status LED GPIO2 active-LOW. 12 V from DLC pin 16 via buck feeds board + strip (strip is always powered:
 parasitic draw is a known limit; the user's answer is the future C5 board). UltraGauge shares the bus on a splitter.
 
-## Firmware architecture (v42)
+## Firmware architecture (v43)
 - **Two boot modes** (BLE + WiFi don't fit in the C3's RAM together): Bluetooth mode (normal, ~80 KB free) and
   Files mode (hotspot ESP-OBD + web server + ArduinoOTA, BLE off, ~77 KB free). Switch via BLE route `/files`
   (RTC_NOINIT `bootMark`, software restart, phone clock kept). Back to BT when the phone leaves the WiFi (20 s),
   after 10 min with no requests (`/status` polling doesn't count), `/bt`, power loss, crash, sleep, or after a
   firmware update. BLE start failure → Files mode fallback that stays until `/bt`.
-- **CAN**: listen-only by default (`cfg.canTx`). A CAN task stamps frames (esp_timer us) into `rxQ`. Broadcast
+- **CAN**: listen-only by default (`cfg.canTx`). A CAN task stamps frames (esp_timer us) into `rxQ` (512 frames, ~250 ms, since v43; 192 in
+  Files mode). Frames that still don't fit leave a note in the recording: "CAN frames lost: N" (v43). Broadcast
   decoding gives rpm/speed/load/tps/iat/ect etc.; polling (Transmit on) only for advance, trims, MIL (volts are broadcast since v40), and
   always yields to another tool (`otherTool()`). Bus errors while transmitting → drops to listen-only.
 - **Strip**: Adafruit NeoPixel holds pixels; `ledShow()` sends them with an own RMT channel (192-symbol buffer,
@@ -150,7 +153,7 @@ parasitic draw is a known limit; the user's answer is the future C5 board). Ultr
   and speed x `cfg.k[gear+1]` >= `cfg.upRpm` (next gear's rpm). Light pedal = 0x0FD (fresh 500 ms) between
   `cfg.upPedalMin` and `cfg.upPedal` %, or pedal under the floor with MAP 35-85 kPa = cruise control holding the
   speed (v38; engine braking reads 19-29 kPa, cruise control at 73 mph 66-79, full throttle ~97). A pedal change
-  under 2 s (`UP_GRACE_MS`) doesn't restart the time. Window restarts on a gear change or when speed leaves
+  under 2 s (`UP_GRACE_MS`) doesn't restart the time, but the reminder only starts while the pedal is light right then (v43). Window restarts on a gear change or when speed leaves
   +/- `cfg.upMph` of its start; after `cfg.upSec` s `upRemind` = true (recording note on each start). stripTick: tach
   band and the next gear's dot skip drawing on the off half of each blink (`cfg.upHz` flashes/s, shared clock); that
   dot shows even with dots off. Live byte 67 bit 0, CSV `upshift`. Defaults on, 2200 rpm, 20 s, 5-30 %, 5 mph, 2 Hz.
@@ -295,6 +298,14 @@ into small negative times. v38 leaves them out. Volts have two decimals since v3
   firmware: live packet, `/cfg` keys, strip drawing.
 
 ## Decision log (why things are the way they are)
+- Lost CAN frames (v43): the Dec 24 recording lost 52 frames of the 100 Hz IDs in six short holes, all 0.8-1.0 s after a new
+  gear. That's when the shift is added to shifts.csv; one of those writes held up loop() for ~120 ms and `rxQ` was full after
+  ~95 ms. The queue is 512 now (+10 KB of memory, Bluetooth mode only). Holding the shift rows until the recording stops
+  was not used: a long recording has more shifts than fit in memory. Not checked in the car yet.
+- Upshift reminder while coasting (v43): the pedal was let go at 87.5 s, the 2 s allowance kept the time going and the
+  reminder came on at 89.54 s. Replayed with the firmware code on that recording: v42 does it, v43 doesn't. A reminder that is
+  already blinking still takes up to 2 s to stop after the pedal is let go, and it can still start in the ~0.06 s after
+  that before the manifold pressure drops.
 - Real fuel count (v41): 0x280 b2, found Dec 22. Steps of 0 or 1 at idle go 254 -> 0, so 255 isn't used. 0x420 b2 is the
   same count / 8. The size of one count (1/32 ml) is a round number that fits: 4.3 ml/s at full throttle at 2,900 rpm is
   what 97 kPa of air needs at 12.8:1. The fuel gauge settles the last few percent through `kFuel()`.
@@ -387,6 +398,8 @@ Numbers are from the Dec 3 and Dec 11 recordings.
 
 ## Open / possible next items
 - Brake pressure scale unverified (0x212 b6-7 raw/100 assumed bar); 0x20F b0-1 also logged.
+- To confirm in the car (v43): a recording with several shifts and no "CAN frames lost" note; free heap in Bluetooth mode
+  (serial monitor, 8 s after boot), about 10 KB lower than before.
 - To confirm in the car (v42): ESC / ABS words and corner notes on a real event.
 - To confirm in the car (v41): the PID lists (System info > Air-fuel ratio), then build a gauge if it's measured. mpg
   against the pump after a full tank.

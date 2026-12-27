@@ -44,53 +44,10 @@
 #include "esp_sleep.h"
 #include "webpage.h"
 
-// ===================== names / network =====================
-#define FW_VERSION "2026-12-22 v42"
-#define HOSTNAME  "esp-obd"        // http://esp-obd.local, OTA port name
-#define AP_SSID   "ESP-OBD"
-#define AP_PASS   "your-password"  // WPA2, 8+ characters: set your own (public copy)
-#define BLE_NAME  "ESP-OBD"
-#define BLE_PIN   000000           // 6-digit Bluetooth pairing PIN: set your own (public copy)
-#define BLE_SVC   "251bd19c-5681-4e39-a7d2-a72479e263ed"
-#define BLE_TX    "9e4e5595-8349-4640-8bad-6d1fff01095c"   // box -> phone, notify
-#define BLE_RX    "27ea4118-58eb-4fab-bd3b-70998e5e898f"   // phone -> box, requests
+// ===================== types =====================
+// Every struct, class, enum and typedef lives here, before anything else (v43: moved together, nothing changed).
 
-// ===================== pins (XIAO label -> GPIO) =====================
-#define PIN_CAN_RX    4    // D2  SN65 CRX  (must be GPIO0-5: deep-sleep wake)
-#define PIN_CAN_TX    5    // D3  SN65 CTX
-#define PIN_SDA       6    // D4  IMU SDA
-#define PIN_SCL       7    // D5  IMU SCL
-#define PIN_LED       10   // D10 strip DIN
-#define PIN_SD_CS     3    // D1  SD CS
-#define PIN_SD_MOSI   20   // D7  SD MOSI / DI
-#define PIN_SD_SCK    8    // D8  SD SCK / CLK
-#define PIN_SD_MISO   9    // D9  SD MISO / DO
-#define PIN_STATUS_LED 2   // D0  "awake" LED, active-LOW: 3V3 -> LED -> 1k -> D0. Strapping pin: no pull-down, no hold
-#define PIN_STRIP_PWR -1   // optional strip 5V switch (only D6 / GPIO21 is free now). -1 = not fitted
-
-#define NUM_LEDS  80       // v31: BTF-LIGHTING FCOB WS2812B, 5 V, 160 LEDs/m, cut to 80 (~0.5 m). Was 60 (1 m)
-#define IMU_ADDR  0x6B     // LSM6DS3, SA0 high
-
-// ===================== timing =====================
-const uint32_t POLL_GAP_MS     = 30;      // quiet gap after each reply/timeout, so another tool always gets a turn
-const uint32_t POLL_TIMEOUT_MS = 50;      // stop waiting for a reply after this (PCM answers in ~28 ms)
-const uint32_t OTHER_TOOL_MS   = 2000;    // another tool's request seen this recently: box stays silent
-const uint32_t BC_STALE_MS     = 1000;    // a broadcast value older than this: fall back to polling its PID
-const uint32_t POLL_SLOT_MS    = 200;     // broadcast covers the fast stuff: one request per 200 ms, ~1 Hz per polled PID
-const uint32_t GEAR_HOLD_MS    = 300;     // a new gear reading must hold this long before it's shown
-const uint16_t ENGINE_ON_RPM   = 500;     // engine counts as running at this rpm and above (v26)
-const uint32_t RUN_EXIT_MS     = 10000;   // under ENGINE_ON_RPM this long -> engine off, all polling stops (v26: was 30 s)
-const uint32_t ENGINE_OFF_SLEEP_MS = 120000;  // engine off this long -> deep sleep, even if the bus is still awake (v26)
-const uint32_t PEEK_MS         = 20000;   // that sleep with the bus awake: wake on a timer this often to check (v26)
-const uint32_t PEEK_LISTEN_MS  = 600;     // how long each check listens for the rpm frame (0x201 is 100 Hz)
-const uint32_t BUS_ALIVE_MS    = 500;     // only transmit if we heard the bus this recently
-const uint32_t SLEEP_QUIET_MS  = 30000;   // bus silent this long -> deep sleep
-const uint32_t WAKE_LISTEN_MS  = 10000;   // woke up but heard nothing -> back to sleep
-const uint32_t PHONE_HOLD_MS   = 600000;  // phone on hotspot: allow 10 min of dead bus
-const uint32_t BOOT_HOLD_MS    = 300000;  // after power-on (not a wake): stay up 5 min
-const uint32_t PUSH_MS         = 50;      // web page updates, 20 Hz
-
-// ===================== settings (saved in flash) =====================
+// --- settings, saved in flash ---
 // Adding a setting: put it at the END, bump CFG_VER, and set its default in loadCfg() for the older version.
 // Don't rely on the default below for that: the struct is saved with its padding bytes, so a new field can land
 // on a byte an older save already filled with 0 (v36/v37: the upshift reminder came up off, its pedal floor 0).
@@ -145,42 +102,22 @@ struct Config {
   uint8_t  upHz     = 2;         // blink rate, flashes per second
   // added v37
   uint8_t  upPedalMin = 5;       // cruising also needs pedal above this %, so coasting / engine braking doesn't count
-} cfg;
+};
 static_assert(sizeof(Config) == 136, "Config changed: bump CFG_VER and set the new field's default in loadCfg()");
 
-Preferences prefs;
-WebServer server(80);
-Adafruit_NeoPixel strip(NUM_LEDS, PIN_LED, NEO_GRB + NEO_KHZ800);
-
-// ===================== OBD data =====================
+// --- OBD data ---
 // P_MON (PID 01: check-engine light + code count) is polled but not logged or shown as a gauge
 enum { P_RPM, P_SPD, P_ECT, P_IAT, P_ADV, P_TPS, P_LOAD, P_VOLT, P_STFT, P_LTFT, P_MON, P_N };
-const int P_LOGN = P_MON;   // PIDs before this one go to the page and the log
-const uint8_t PID_CODE[P_N] = {0x0C, 0x0D, 0x05, 0x0F, 0x0E, 0x11, 0x04, 0x42, 0x06, 0x07, 0x01};
-const char*   PID_KEY[P_N]  = {"rpm", "mph", "ect", "iat", "adv", "tps", "load", "volt", "stft", "ltft", "mon"};
-const uint8_t PID_DEC[P_N]  = {0, 1, 0, 0, 1, 0, 0, 2, 1, 1, 0};   // decimals in the recording (volts 2 since v38)
-float    pv[P_N];       // value in display units (mph, °F, %)
-uint32_t pt[P_N];       // millis() of last good reply, 0 = never
-uint8_t  pmiss[P_N];
-bool     pdead[P_N];    // ECU says unsupported -> stop asking
-bool     milOn = false;
-uint8_t  dtcCnt = 0;
 
-// Defined before the first function: the Arduino IDE puts its auto-made function
-// prototypes there, and modParse()/modPn() take a Module&.
+// Up here because the Arduino IDE puts its auto-made function prototypes before the first function, and
+// modParse()/modPn() take a Module&.
 struct Module { uint16_t req; char pn[28]; char codes[320]; char msg[48]; };   // codes: room for ~30 DTCs
 
 // v6: one CAN frame handed from the CAN task to loop(), stamped the moment it happened.
 // own = a frame this box sent (stamped when the controller confirmed it went out).
 struct CapItem { twai_message_t m; uint32_t tHi, tLo; bool own; };   // stamp: esp_timer us (monotonic), 32 bytes
 
-// ===================== Bluetooth (BLE) link =====================
-// Every notification on BLE_TX is [kind][flags][payload]. flags: 0x40 first fragment,
-// 0x80 last fragment. Messages longer than one notification are split; the page joins them.
-//   kind 1 live data (binary, 20 Hz)   kind 2 strip pixels (R,G,B x NUM_LEDS = 240 bytes, one notification)
-//   kind 3 reply to a request ("<id> <http code> <body>")   kind 4 info JSON (1 Hz)
-//   kind 5 file data for a Bluetooth download (v28): [u32 byte offset][up to DL_CHUNK bytes]
-// Requests are written to BLE_RX as "<id> <path>?<query>", the same paths as the HTTP API.
+// --- Bluetooth requests and messages, saved data, shift log ---
 struct BleReq { char s[256]; };
 struct BleOut { uint8_t kind; std::string data; size_t off; uint8_t frag; uint32_t t0; };   // t0: when queued (v30)
 struct Route  { const char* path; void (*fn)(); };
@@ -225,6 +162,104 @@ struct BalFit {              // v39: this car's normal steering, learned in gent
 };
 struct ShiftPt { uint32_t ms; uint16_t rpm, mph10; uint8_t pedal, tps, brk; };   // brk: 0 off, 1 on; pedal 0-200 (/2 %), tps 0-254; 0xFF/0xFFFF = no value
 
+// --- Bluetooth callbacks (their code is in the Bluetooth link section) ---
+class BleSrvCb : public NimBLEServerCallbacks {
+  void onConnect(NimBLEServer* s, NimBLEConnInfo& ci) override;
+  void onDisconnect(NimBLEServer* s, NimBLEConnInfo& ci, int reason) override;
+  void onMTUChange(uint16_t mtu, NimBLEConnInfo& ci) override;
+  uint32_t onPassKeyDisplay() override;
+  void onAuthenticationComplete(NimBLEConnInfo& ci) override;
+};
+class BleRxCb : public NimBLECharacteristicCallbacks {
+  void onWrite(NimBLECharacteristic* c, NimBLEConnInfo& ci) override;
+};
+class BleTxCb : public NimBLECharacteristicCallbacks {
+  void onSubscribe(NimBLECharacteristic* c, NimBLEConnInfo& ci, uint16_t sub) override;
+};
+
+// --- box state, performance timers ---
+enum { S_LISTEN, S_IDLE, S_RUN };
+enum { T_WAIT, T_ARMED, T_RUN };
+struct Roll { float lo, hi; bool on; float t0; float val; };
+
+// --- live CAN ID table, diagnostics ---
+struct IdStat { uint32_t id; uint8_t dlc, chg, chgShow; uint16_t cnt, rate; uint8_t d[8]; bool seen; };
+enum { DG_IDLE, DG_SEND, DG_WAIT };
+enum { J_NONE, J_OBD, J_SCAN, J_MODS };
+
+// ===================== names / network =====================
+#define FW_VERSION "2026-12-27 v43"
+#define HOSTNAME  "esp-obd"        // http://esp-obd.local, OTA port name
+#define AP_SSID   "ESP-OBD"
+#define AP_PASS   "your-password"  // WPA2, 8+ characters: set your own (public copy)
+#define BLE_NAME  "ESP-OBD"
+#define BLE_PIN   000000           // 6-digit Bluetooth pairing PIN: set your own (public copy)
+#define BLE_SVC   "251bd19c-5681-4e39-a7d2-a72479e263ed"
+#define BLE_TX    "9e4e5595-8349-4640-8bad-6d1fff01095c"   // box -> phone, notify
+#define BLE_RX    "27ea4118-58eb-4fab-bd3b-70998e5e898f"   // phone -> box, requests
+
+// ===================== pins (XIAO label -> GPIO) =====================
+#define PIN_CAN_RX    4    // D2  SN65 CRX  (must be GPIO0-5: deep-sleep wake)
+#define PIN_CAN_TX    5    // D3  SN65 CTX
+#define PIN_SDA       6    // D4  IMU SDA
+#define PIN_SCL       7    // D5  IMU SCL
+#define PIN_LED       10   // D10 strip DIN
+#define PIN_SD_CS     3    // D1  SD CS
+#define PIN_SD_MOSI   20   // D7  SD MOSI / DI
+#define PIN_SD_SCK    8    // D8  SD SCK / CLK
+#define PIN_SD_MISO   9    // D9  SD MISO / DO
+#define PIN_STATUS_LED 2   // D0  "awake" LED, active-LOW: 3V3 -> LED -> 1k -> D0. Strapping pin: no pull-down, no hold
+#define PIN_STRIP_PWR -1   // optional strip 5V switch (only D6 / GPIO21 is free now). -1 = not fitted
+
+#define NUM_LEDS  80       // v31: BTF-LIGHTING FCOB WS2812B, 5 V, 160 LEDs/m, cut to 80 (~0.5 m). Was 60 (1 m)
+#define IMU_ADDR  0x6B     // LSM6DS3, SA0 high
+
+// ===================== timing =====================
+const uint32_t POLL_GAP_MS     = 30;      // quiet gap after each reply/timeout, so another tool always gets a turn
+const uint32_t POLL_TIMEOUT_MS = 50;      // stop waiting for a reply after this (PCM answers in ~28 ms)
+const uint32_t OTHER_TOOL_MS   = 2000;    // another tool's request seen this recently: box stays silent
+const uint32_t BC_STALE_MS     = 1000;    // a broadcast value older than this: fall back to polling its PID
+const uint32_t POLL_SLOT_MS    = 200;     // broadcast covers the fast stuff: one request per 200 ms, ~1 Hz per polled PID
+const uint32_t GEAR_HOLD_MS    = 300;     // a new gear reading must hold this long before it's shown
+const uint16_t ENGINE_ON_RPM   = 500;     // engine counts as running at this rpm and above (v26)
+const uint32_t RUN_EXIT_MS     = 10000;   // under ENGINE_ON_RPM this long -> engine off, all polling stops (v26: was 30 s)
+const uint32_t ENGINE_OFF_SLEEP_MS = 120000;  // engine off this long -> deep sleep, even if the bus is still awake (v26)
+const uint32_t PEEK_MS         = 20000;   // that sleep with the bus awake: wake on a timer this often to check (v26)
+const uint32_t PEEK_LISTEN_MS  = 600;     // how long each check listens for the rpm frame (0x201 is 100 Hz)
+const uint32_t BUS_ALIVE_MS    = 500;     // only transmit if we heard the bus this recently
+const uint32_t SLEEP_QUIET_MS  = 30000;   // bus silent this long -> deep sleep
+const uint32_t WAKE_LISTEN_MS  = 10000;   // woke up but heard nothing -> back to sleep
+const uint32_t PHONE_HOLD_MS   = 600000;  // phone on hotspot: allow 10 min of dead bus
+const uint32_t BOOT_HOLD_MS    = 300000;  // after power-on (not a wake): stay up 5 min
+const uint32_t PUSH_MS         = 50;      // web page updates, 20 Hz
+
+// ===================== settings (saved in flash) =====================
+Config   cfg;                 // struct Config is at the top of the file
+
+Preferences prefs;
+WebServer server(80);
+Adafruit_NeoPixel strip(NUM_LEDS, PIN_LED, NEO_GRB + NEO_KHZ800);
+
+// ===================== OBD data =====================
+const int P_LOGN = P_MON;   // PIDs before this one go to the page and the log
+const uint8_t PID_CODE[P_N] = {0x0C, 0x0D, 0x05, 0x0F, 0x0E, 0x11, 0x04, 0x42, 0x06, 0x07, 0x01};
+const char*   PID_KEY[P_N]  = {"rpm", "mph", "ect", "iat", "adv", "tps", "load", "volt", "stft", "ltft", "mon"};
+const uint8_t PID_DEC[P_N]  = {0, 1, 0, 0, 1, 0, 0, 2, 1, 1, 0};   // decimals in the recording (volts 2 since v38)
+float    pv[P_N];       // value in display units (mph, °F, %)
+uint32_t pt[P_N];       // millis() of last good reply, 0 = never
+uint8_t  pmiss[P_N];
+bool     pdead[P_N];    // ECU says unsupported -> stop asking
+bool     milOn = false;
+uint8_t  dtcCnt = 0;
+
+// ===================== Bluetooth (BLE) link =====================
+// Every notification on BLE_TX is [kind][flags][payload]. flags: 0x40 first fragment,
+// 0x80 last fragment. Messages longer than one notification are split; the page joins them.
+//   kind 1 live data (binary, 20 Hz)   kind 2 strip pixels (R,G,B x NUM_LEDS = 240 bytes, one notification)
+//   kind 3 reply to a request ("<id> <http code> <body>")   kind 4 info JSON (1 Hz)
+//   kind 5 file data for a Bluetooth download (v28): [u32 byte offset][up to DL_CHUNK bytes]
+// Requests are written to BLE_RX as "<id> <path>?<query>", the same paths as the HTTP API.
+
 NimBLECharacteristic* bleTxChr = nullptr;
 QueueHandle_t         bleReqQ;
 volatile uint16_t     bleConn = 0xFFFF;     // no connection
@@ -243,38 +278,32 @@ String bleArgK[16], bleArgV[16];
 int    bleArgN = 0, bleRespCode = 200;
 String bleRespBody;
 
-class BleSrvCb : public NimBLEServerCallbacks {
-  void onConnect(NimBLEServer* s, NimBLEConnInfo& ci) override {
-    bleConn = ci.getConnHandle(); bleMtu = ci.getMTU(); bleSubbed = false; bleSecure = ci.isEncrypted();
-  }
-  void onDisconnect(NimBLEServer* s, NimBLEConnInfo& ci, int reason) override {
-    bleConn = 0xFFFF; bleSubbed = false; bleSecure = false;
-  }
-  void onMTUChange(uint16_t mtu, NimBLEConnInfo& ci) override { bleMtu = mtu; }
-  uint32_t onPassKeyDisplay() override { return BLE_PIN; }
-  void onAuthenticationComplete(NimBLEConnInfo& ci) override {
-    bleSecure = ci.isEncrypted();
-    if (!bleSecure) NimBLEDevice::getServer()->disconnect(ci.getConnHandle());   // wrong PIN: drop it
-  }
-};
+void BleSrvCb::onConnect(NimBLEServer* s, NimBLEConnInfo& ci) {
+  bleConn = ci.getConnHandle(); bleMtu = ci.getMTU(); bleSubbed = false; bleSecure = ci.isEncrypted();
+}
+void BleSrvCb::onDisconnect(NimBLEServer* s, NimBLEConnInfo& ci, int reason) {
+  bleConn = 0xFFFF; bleSubbed = false; bleSecure = false;
+}
+void BleSrvCb::onMTUChange(uint16_t mtu, NimBLEConnInfo& ci) { bleMtu = mtu; }
+uint32_t BleSrvCb::onPassKeyDisplay() { return BLE_PIN; }
+void BleSrvCb::onAuthenticationComplete(NimBLEConnInfo& ci) {
+  bleSecure = ci.isEncrypted();
+  if (!bleSecure) NimBLEDevice::getServer()->disconnect(ci.getConnHandle());   // wrong PIN: drop it
+}
 
-class BleRxCb : public NimBLECharacteristicCallbacks {
-  void onWrite(NimBLECharacteristic* c, NimBLEConnInfo& ci) override {
-    BleReq r;
-    NimBLEAttValue v = c->getValue();
-    size_t n = v.length() < sizeof r.s ? v.length() : sizeof r.s - 1;
-    memcpy(r.s, v.data(), n);
-    r.s[n] = 0;
-    xQueueSend(bleReqQ, &r, 0);              // handled in loop(), never in the BLE task
-  }
-};
+void BleRxCb::onWrite(NimBLECharacteristic* c, NimBLEConnInfo& ci) {
+  BleReq r;
+  NimBLEAttValue v = c->getValue();
+  size_t n = v.length() < sizeof r.s ? v.length() : sizeof r.s - 1;
+  memcpy(r.s, v.data(), n);
+  r.s[n] = 0;
+  xQueueSend(bleReqQ, &r, 0);              // handled in loop(), never in the BLE task
+}
 
-class BleTxCb : public NimBLECharacteristicCallbacks {
-  void onSubscribe(NimBLECharacteristic* c, NimBLEConnInfo& ci, uint16_t sub) override {
-    bleSubbed = sub & 1;
-    bleMtu = ci.getMTU();
-  }
-};
+void BleTxCb::onSubscribe(NimBLECharacteristic* c, NimBLEConnInfo& ci, uint16_t sub) {
+  bleSubbed = sub & 1;
+  bleMtu = ci.getMTU();
+}
 
 // How long a value counts as current: 2 s. Volts come from the car's broadcast since v40 (0x428). Only if that frame
 // is missing they get 8 s (v25): with the UltraGauge on the bus, PID 42 then comes back every ~5.1 s, because the box
@@ -296,7 +325,6 @@ const bool BC_PID[P_N] = {1, 1, 1, 1, 0, 1, 1, 1, 0, 0, 0};   // rpm mph ect iat
 uint8_t rrI = 0;              // nextPid(): round-robin position over the PIDs
 
 // ===================== state =====================
-enum { S_LISTEN, S_IDLE, S_RUN };
 const char* STATE_NAME[] = {"LISTEN", "ENGINE OFF", "RUN"};
 uint8_t  state = S_LISTEN;
 bool     wokeFromSleep = false, canUp = false;
@@ -439,11 +467,9 @@ RTC_DATA_ATTR uint32_t peekMark = 0;
 const uint32_t PEEK_MARK = 0x9EE4B0B0;
 
 // ===================== performance timers =====================
-enum { T_WAIT, T_ARMED, T_RUN };
 uint8_t  tState = T_WAIT;
 uint32_t tStart = 0, stopSince = 0;
 float    t30 = -1, t60 = -1, best60 = -1, t8 = -1, trap8 = -1, runDist = 0, runMax = 0;
-struct Roll { float lo, hi; bool on; float t0; float val; };
 Roll     roll[2] = {{30, 50, false, 0, -1}, {50, 70, false, 0, -1}};
 bool     brkOn = false;
 float    brkT0 = 0, brkDist = 0, brkMinG = 0, b60ft = -1, b60s = -1;
@@ -484,7 +510,6 @@ volatile uint32_t txRetries = 0, txGaveUp = 0, txFailErr = 0, rxQDrop = 0;
 const uint8_t     TX_MAX_TRIES = 50;
 
 // ===================== live CAN ID table (only while the page is looking) =====================
-struct IdStat { uint32_t id; uint8_t dlc, chg, chgShow; uint16_t cnt, rate; uint8_t d[8]; bool seen; };
 const int MAX_IDS = 96;
 IdStat   ids[MAX_IDS];
 int      idN = 0;
@@ -492,8 +517,6 @@ uint32_t idViewAt = 0;
 
 // ===================== diagnostics: OBD codes + Ford module (UDS) jobs =====================
 // One request at a time owns the bus; live polling pauses until the job is done.
-enum { DG_IDLE, DG_SEND, DG_WAIT };
-enum { J_NONE, J_OBD, J_SCAN, J_MODS };
 uint8_t  dgState = DG_IDLE, job = J_NONE;
 uint16_t dgReq = 0, dgResp = 0;          // current request ID and its reply ID (request + 8)
 uint8_t  dgLen = 0, dgD[7];              // current request bytes
@@ -507,7 +530,7 @@ uint8_t  dgQ[4], dgQLen = 0, dgQPos = 0;
 char     dgList[3][220];                 // JSON arrays: stored, pending, permanent ("null" = no answer)
 char     dgMsg[96] = "";                // the longest text here is 68 characters
 
-// Ford modules found on HS-CAN (struct Module is defined near the top)
+// Ford modules found on HS-CAN (struct Module is at the top)
 const int MAX_MODS = 14;               // the Fiesta has ~8 modules on HS-CAN
 Module   mods[MAX_MODS];
 int      modN = 0;
@@ -1298,6 +1321,14 @@ void recClock() {                        // ties the recording clock to wall-clo
 }
 
 void capTick(uint32_t now) {
+  static uint32_t lost = 0;               // v43: frames that didn't fit in rxQ get a note in the recording
+  uint32_t d = rxQDrop;
+  if (d != lost) {
+    char ev[48];
+    snprintf(ev, sizeof ev, "CAN frames lost: %lu", (unsigned long)(d - lost));
+    recText(0x12, ev, strlen(ev));
+    lost = d;
+  }
   if (logF && now - capFlushAt > 1000) { recWrite(); if (logF) logF.flush(); capFlushAt = now; }
 }
 
@@ -1818,7 +1849,8 @@ void gearTick() {
 // Light pedal = between cfg.upPedalMin % (coasting and engine braking don't count) and cfg.upPedal % (climbing
 // doesn't either). On cruise control the pedal reads 0 (Dec 11 recording: 24 s at 73 mph, pedal 0, MAP 66-79),
 // so with the pedal below the floor the manifold pressure decides (v38): engine braking is under 30 kPa.
-// A pedal change shorter than UP_GRACE_MS doesn't restart the time. Needs the pedal signal (0x0FD); not in Demo.
+// A pedal change shorter than UP_GRACE_MS doesn't restart the time, but the reminder never starts during one (v43: it came
+// on while coasting, up to 2 s after the pedal was let go, Dec 24). Needs the pedal signal (0x0FD); not in Demo.
 const uint32_t UP_GRACE_MS = 2000;
 const float    UP_MAP_LO = 35, UP_MAP_HI = 85;            // kPa: the engine is pulling / is climbing
 bool upLight(uint32_t now) {                              // light pedal, or cruise control holding the speed
@@ -1839,7 +1871,7 @@ void upTick(uint32_t now) {
   if (!ok || !lightT || now - lightT > UP_GRACE_MS) { t0 = 0; upRemind = false; return; }
   float spd = pv[P_SPD];
   if (!t0 || curGear != g0 || fabsf(spd - spd0) > cfg.upMph) { t0 = now; spd0 = spd; g0 = curGear; }
-  bool on = now - t0 >= cfg.upSec * 1000UL;
+  bool on = now - t0 >= cfg.upSec * 1000UL && (upRemind || lightT == now);   // v43: starts only with the pedal light right now
   if (on && !upRemind) {                                  // note it in the recording once per reminder
     char ev[80];
     snprintf(ev, sizeof ev, "Upshift reminder: gear %d at %.0f rpm, %.0f mph (gear %d would be %.0f rpm)",
@@ -3825,7 +3857,11 @@ void setup() {
   strip.clear();
   ledShow();
 
-  rxQ = xQueueCreate(192, sizeof(CapItem));   // ~100 ms of a busy bus, rides out SD write pauses
+  // Holds the frames that arrive while loop() waits for the SD card. v43: 512 = ~250 ms of a busy bus (16 KB). It was 192
+  // = ~95 ms, and adding a shift to shifts.csv took up to ~120 ms while recording (Dec 24), so some frames got lost.
+  // Files mode has no recording to protect and needs the memory: it keeps 192.
+  rxQ = filesMode ? nullptr : xQueueCreate(512, sizeof(CapItem));
+  if (!rxQ) rxQ = xQueueCreate(192, sizeof(CapItem));
   if (!rxQ) rxQ = xQueueCreate(96, sizeof(CapItem));
   xTaskCreate(canTask, "can", 4096, nullptr, 5, nullptr);   // above loop(), below WiFi
   canUp = canStart(!cfg.canTx);    // listen-only unless Transmit is on (Setup, Car connection)

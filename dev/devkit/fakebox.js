@@ -1,6 +1,6 @@
 /* ===== PREVIEW ONLY: a fake ESP-OBD so the page runs with no box attached =====
    Keep it in step with the firmware: FW below, /cfg keys, live packet, strip drawing, /canids. */
-const FW = '2026-12-22 v42';
+const FW = '2026-12-27 v43';
 const CFG = { rpmLo: 1000, rpmHi: 6500, shift: 6200, bri: 40, briNight: 6, night: 0, flip: 0, flash: 1, dots: 1,
   k: [240, 122, 76, 56, 45], fwd: 1, flipZ: 0, logHz: 10, demo: 1, autoDim: 1, lat: 42.73, lon: -84.55, canTx: 0,
   motion: 0, tachW: 1, gearW: 1, colors: 0, tachCol: '#ffffff', gearCol: '#ff0000', stripOff: 0, tcAuto: 0,
@@ -54,7 +54,7 @@ function timerStep(v, t, lon) {
 
 const SM = { spd: 0, vis: [0, 0, 0, 0, 0], rpmS: 0, holdT: null, holdG: [null, null, null, null, null] };
 const GLIDE_HOLD = 0.25;
-function stripHex(rpm, mph, gear, now) {          // same drawing rules as firmware v42 (stripTick, band)
+function stripHex(rpm, mph, gear, now) {          // same drawing rules as firmware v43 (stripTick, band)
   const N = 80, px = Array.from({ length: N }, () => [0, 0, 0]);
   const bri = (CFG.night ? CFG.briNight : CFG.bri) / 255;
   const put = (i, c, a, top) => {

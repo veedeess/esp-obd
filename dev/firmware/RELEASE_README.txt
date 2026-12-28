@@ -41,8 +41,8 @@ G-meter   Cornering and braking forces with peaks, understeer / oversteer balanc
           60-0 stops, your last corner and last shift.
 Drives    Your last drives, with mpg, outside temperature and cornering. Releasing the hand brake starts a
           drive, pulling it ends one.
-Setup     Recording, Files & firmware, Car connection, Gauge look & shift light, Car setup (gears, motion
-          sensor, traction control, fuel), Check engine & modules, Bench & system. Tap ? next to a setting
+Setup     Recording, Files & firmware, Car connection, Gauge look & shift light, Car setup (gears, tires,
+          motion sensor, traction control, fuel), Check engine & modules, Bench & system. Tap ? next to a setting
           for an explanation.
 
 The Strip button at the top turns the windshield LEDs on or off.
@@ -53,10 +53,15 @@ What's on the screen
 - Gauges: rpm, speed, gear, coolant, intake air, battery volts, ignition advance, throttle, manifold vacuum,
   brake pressure, fuel (% and gallons), mpg (right now and this drive), and outside temperature.
 - Warnings are always words, never just a color: CHECK, BRAKE, SHIFT, UPSHIFT, TC OFF, ESC, ABS,
-  LOW FUEL, LOW VOLTS.
+  LOW FUEL, LOW VOLTS, LOW TIRE.
 - ESC / ABS show for a moment when the car's own stability / traction control or ABS steps in.
 - LOW VOLTS means the alternator isn't charging (engine running) or the battery is low (engine off).
   Setup > Bench & system > System info shows the battery voltage at the last engine start.
+- LOW TIRE (with FL, FR, RL or RR) means one wheel has started turning faster than its neighbor, as a soft
+  tire does. It is not a pressure reading and can't see all four tires losing air together. Set the
+  pressures, tap "Tires are set" (twice) in Setup > Car setup > Tires, and it learns your tires in about
+  5 minutes of steady driving. Do that after every tire change.
+- Tire size: pick 185/60R15 or 195/60R15 in the same place to correct the speed, miles and mpg shown.
 - Air-fuel ratio: System info says whether your engine computer can report it. The box asks once, with
   Transmit on, the engine running and no other scan tool plugged in.
 - Fuel line: gallons left, mpg for this tank (after about 20 miles) and miles of range. If you top off less

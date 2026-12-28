@@ -1,14 +1,14 @@
 # ESP-OBD — developer handoff (read this first in a new chat)
 
 Everything a new chat needs to keep building ESP-OBD exactly like the previous one. Kept current
-with every revision. Last updated: 2026-12-27, firmware v43, page v32.
+with every revision. Last updated: 2026-12-28, firmware v44, page v33.
 
 ## Current versions
 | Piece | Version | Where |
 |---|---|---|
-| Firmware | v43, `FW_VERSION "2026-12-27 v43"`, `CFG_VER 11` | project doc `ESP-OBD_v43.ino` |
+| Firmware | v44, `FW_VERSION "2026-12-28 v44"`, `CFG_VER 12` | project doc `ESP-OBD_v44.ino` |
 | WiFi files page | webpage.h v12 | project doc `webpage.h` |
-| Phone gauge page | v32, `PAGE_VER '2026-12-22 v32'`, sw.js `CACHE 'esp-obd-v18'` | GitHub `veedeess/esp-obd` (GitHub Pages) |
+| Phone gauge page | v33, `PAGE_VER '2026-12-28 v33'`, sw.js `CACHE 'esp-obd-v19'` | GitHub `veedeess/esp-obd` (GitHub Pages) |
 | Dev kit | this doc + the repo's `dev/devkit/` | repo only since Dec 4 (the project's old `devkit/*` copies are no longer updated) |
 | Preview artifact | page + fake box | the user's published artifact titled "ESP-OBD" (find it with list_artifacts; republish to it, only when the user asks) |
 
@@ -97,7 +97,7 @@ I2C GPIO6/7 (mounted on a sloped panel, auto-leveled); SD SPI CS3 MOSI20 SCK8 MI
 status LED GPIO2 active-LOW. 12 V from DLC pin 16 via buck feeds board + strip (strip is always powered:
 parasitic draw is a known limit; the user's answer is the future C5 board). UltraGauge shares the bus on a splitter.
 
-## Firmware architecture (v43)
+## Firmware architecture (v44)
 - **Two boot modes** (BLE + WiFi don't fit in the C3's RAM together): Bluetooth mode (normal, ~80 KB free) and
   Files mode (hotspot ESP-OBD + web server + ArduinoOTA, BLE off, ~77 KB free). Switch via BLE route `/files`
   (RTC_NOINIT `bootMark`, software restart, phone clock kept). Back to BT when the phone leaves the WiFi (20 s),
@@ -191,6 +191,19 @@ parasitic draw is a known limit; the user's answer is the future C5 board). Ultr
   or more); -1 = not seen (the box needs a few frames with the key on first). RAM only. Notes go in a recording.
 - **Freshness**: `fresh(i)` with no age = 2 s (`FRESH_MS`), except volts = 8 s (`FRESH_VOLT_MS`, v25) while the 0x428 frame is missing. Used by
   the live packet and the CSV rows, so both follow it. Explicit ages (`fresh(i, 500)` etc.) are unchanged.
+- **Tire size (v44)**: `cfg.tireSel` 0 = 185/60R15, 1 = 195/60R15 (named by size, user's wish), each with a speed correction `cfg.tireAdj[]`
+  in 0.1 % (0 and +2.0: 615 mm against 603). `spdK()` / `realMph()` = corrected. `pv[P_SPD]` and `whl[]` stay as the car has
+  them. Corrected: live packet mph, timers, drive miles / speeds, tank miles, live mpg, shift chart + shifts.csv mph, notes.
+  NOT corrected: everything with `cfg.k` (gear, dots, upshift reminder), balance, `econ.mi` (compared with the car's own odometer),
+  recording columns `mph` and `fl_mph...`; new last column `real_mph` is corrected. The page's gear Learn divides by its own `spdK()`.
+  The v44 update sets 195/60R15 by itself (that size is on the car as of Dec 28).
+- **Low tire warning (v44)**: `tireTick()` / `tireSee()` / `tireBlock()`, no pressure sensors. 0x4B0, left against right per axle in %
+  (ln ratio), curve taken out with the yaw sensor (track 1.6 / 1.95 m fitted). Only while steady: over 25 mph, no brakes, under
+  0.12 g forward and 0.08 g sideways, no ESC / ABS in the last 3 s. 100 frames = a second, 20 s = a block (middle value; thrown out if
+  scattered over 0.2 %), middle of the last 5 blocks against what was learned. Warns at `cfg.tpLim` (0.25 %), clears under 60 % of that.
+  `/tires?learn=1` (page: "Tires are set") learns 15 blocks = 5 min; starts over if they move more than 0.2 % meanwhile. `struct TireFit`,
+  NVS "tires", keeps the warning over a restart. Changing `tireSel` forgets it. Off until learned once. Every block is a note in
+  the recording ("Tires: front L/R ..., rear L/R ..., front/rear ..."). Blind to all four, or both on one axle, going down together.
 - **Settings**: `struct Config` saved as bytes in NVS. Append new fields at the end, and **for every new field bump
   `CFG_VER` and set its default in the `loadCfg()` step for the older version**. The struct's padding bytes are saved
   too, so a new field can land on a byte an older save already filled with 0 (v36/v37: `upOn` and `upPedalMin` came
@@ -205,7 +218,7 @@ Notifications on BLE_TX: `[kind][flags][payload]`, flags 0x40 first / 0x80 last 
 Kinds: 1 live (binary, 20 Hz), 2 strip pixels (RGB x NUM_LEDS = 240 bytes at 80; the page counts LEDs from the length), 3 reply `"<id> <code> <body>"`, 4 info JSON (1 Hz),
 5 file data for a download (v28): `[u32 offset][data]`.
 Requests written to BLE_RX: `"<id> <path>?<query>"`. Routes (also served over WiFi): `/cfg /save /zero /t0 /log
-/mark /dtc /mods /canids /selftest /time /shift /drives /files /tc /logs /del /get /tank`. The page's `BLE_API` set must list them.
+/mark /dtc /mods /canids /selftest /time /shift /drives /files /tc /logs /del /get /tank /tires`. The page's `BLE_API` set must list them.
 `/canids?sum=1` (v38) leaves the ID list out (0.2 KB instead of ~2.6 KB): only the bus health.
 WiFi-only: `/ /status /bt /fw /dl`.
 
@@ -221,11 +234,13 @@ Live packet (little-endian, int16 0x8000 = no value), 77 bytes:
   3 not accepted), bits 4-7 finished-request count (page toasts each result once)
 - 64-65 fuel gallons x100 (v32, int16), 66 fuel % (0-100) + 0x80 when low, 0xFF = no reading
 - 67 bit 0 upshift reminder (v36), bits 1-2 balance state (v39: 1 understeer, 2 oversteer), bits 3-4
-  low volts (v40: 1 not charging, 2 battery low), bits 5-6 ESC / ABS (v42, held at least 0.3 s)
+  low volts (v40: 1 not charging, 2 battery low), bits 5-6 ESC / ABS (v42, held at least 0.3 s), bit 7 low tire (v44)
 - v39: 68-69 gal/h x100, 70-71 mpg now x10, 72-73 mpg this drive x10, 74-75 outside F x10, 76 balance % (int8, -128 = none)
 Info JSON (kind 4) also has `tank:[miles, gal used, mpg (0 = not yet), last tank mpg, range mi (-1 = unknown)]` (v32),
 `econ:[mpg correction, gallons it's matched against, 1 = real fuel count (v41)]` and `bal:[seconds learned, corner count, 1 left / -1 right, g, mph
 going in, understeer %, oversteer % (0 = not counted), peak understeer %, peak oversteer %, ESC s, ABS s]` (v39, last four v42), `bat:[volts before the last start, lowest cranking]` (v40, -1 = not seen),
+`tp:[0 not learned / 1 learning / 2 watching, blocks learned, needed, low tires (bits FL FR RL RR), 1 = compared since the start,
+front %, rear % (left against right, minus learned, + = left faster)]` (v44),
 `pids:[1 read / 2 no answer / 0 not yet, list 00, 20, 40, 60]` (v41, 0 = list not known).
 
 ## .rec recording format
@@ -236,7 +251,7 @@ time_unit_us=10, columns=..., settings=<cfg JSON>), then records `[type u8][t u3
 CSV columns (v24): `ms,rpm,mph,coolant_F,iat_F,adv_deg,tps_pct,load_pct,volts,stft_pct,ltft_pct,gear,lon_g,lat_g,
 mark,fl_mph,fr_mph,rl_mph,rr_mph,pedal_pct,gear_pcm,acc_car_lon,acc_car_lat,imu_lon,imu_lat,brake,clutch,
 steer_deg,steer_raw,yaw_raw,yaw2_raw,brkp_20f,brkp_212,map_kpa,tc_on,hand_brake,fuel_raw,fuel_pct,fuel_gal,upshift,
-gal_per_h,mpg,drive_mpg,outside_f,balance_pct,torque_raw,esc,abs` (tc_on v27, hand_brake v30, fuel v32, upshift v36, six v39, esc/abs v42). New columns go at the end.
+gal_per_h,mpg,drive_mpg,outside_f,balance_pct,torque_raw,esc,abs,real_mph` (tc_on v27, hand_brake v30, fuel v32, upshift v36, six v39, esc/abs v42, real_mph v44). New columns go at the end.
 Before v38 a few frames queued just before Record have a time that wrapped to ~42,949 s: `recparse.py` turns those
 into small negative times. v38 leaves them out. Volts have two decimals since v38.
 
@@ -275,13 +290,16 @@ into small negative times. v38 leaves them out. Volts have two decimals since v3
   lists. Not read yet = says what's missing (Transmit, other scan tool, engine). Test: `devkit/pids.js`; hook `FAKEBOX.pids`.
 - ESC / ABS (v32): `slipWord()` keeps the word 2.5 s: status line, the TC OFF spot on 8-bit and Analog, two small boxes under the
   tach on Retro VFD, top right on the G-meter tab. Test: `devkit/slip.js`; hooks `FAKEBOX.esc/.abs`.
+- Tires (v33): Setup > Car setup > Tires (`fillTires()`, two-tap `#tpBtn`). LOW TIRE + wheel (FL FR RL RR) in the status line on every tab,
+  one toast with the name, 8-bit tag in the RPM box (takes turns with TC OFF), Analog lamp between tach and speedo, Retro VFD telltale
+  left of LOW VOLT. Test: `devkit/tires.js`; hook `FAKEBOX.tp`.
 - Strip button in the header shows only while connected (no room next to Connect).
 - Layout (v21, user's design): status line on its own full-width row under the header buttons (never clipped).
   Tabs: Gauges | G-meter | Drives | Setup. Setup groups, in the user's order: Recording, Files & firmware,
   Car connection, Gauge look & shift light, Car setup, Check engine & modules, Bench & system.
 - Setup page (v28, user: "feels cluttered"): each group (`details.sec`, `data-sec`) shows its most used setting as a
   plain row; the rest sits in closed sub-groups (`details.grp`, `data-grp`): files > fw; car > bus, ids; look >
-  range, dots, bright, up; carsetup > gears, imu, fuel; codes > mods; bench > sys. A tap opens one and closes its
+  range, dots, bright, up; carsetup > gears, tires, imu, fuel; codes > mods; bench > sys. A tap opens one and closes its
   neighbours, and the tapped heading stays put (scroll anchoring is off on this tab for that). `.sv` on the right of a
   heading = what's set now (`fillSv()`, 2 Hz; `setSv(key, text)`). `data-if="key=value"` hides rows that don't apply
   (`showRows()`), which also hides settings missing from `/cfg` (older box). `.row.pair` = two related values on one
@@ -298,6 +316,12 @@ into small negative times. v38 leaves them out. Volts have two decimals since v3
   firmware: live packet, `/cfg` keys, strip drawing.
 
 ## Decision log (why things are the way they are)
+- Low tire warning (v44, user's request): limits from 10 recordings. Front L/R -0.16 to -0.24 % and rear -0.03 to -0.09 % on Dec 1-10;
+  +0.04 to +0.11 and +0.22 to +0.27 on Dec 22-24 (looks like a wheel change in between: that alone would trip it, so it has to be
+  learned again after one). Learned on Dec 22, checked on Dec 24: off by 0.03 at most. `devkit/tirereplay.py` runs the sketch's code with
+  a made-up soft tire: 0.15 % on any corner = quiet, 0.30 % on any corner = the right corner named. NOT known: how much a real soft tire
+  on this car adds (expected a few tenths of a % at 25 % low). Front against rear is only written down: engine pull moves it
+  0.25-0.8 %, so it can't tell if both tires on an axle are low.
 - Lost CAN frames (v43): the Dec 24 recording lost 52 frames of the 100 Hz IDs in six short holes, all 0.8-1.0 s after a new
   gear. That's when the shift is added to shifts.csv; one of those writes held up loop() for ~120 ms and `rxQ` was full after
   ~95 ms. The queue is 512 now (+10 KB of memory, Bluetooth mode only). Holding the shift rows until the recording stops
@@ -391,13 +415,14 @@ Numbers are from the Dec 3 and Dec 11 recordings.
 - Steering-wheel buttons as a remote: 0x275 b1 (read only, never transmit). Use presses the cruise ignores.
 - Rev-match cue on the strip while the clutch is in: how far rpm is from the next gear's dot. The ECU's rev hang holds
   5-10 % above it, so the cue would say "wait".
-- Launch wheelspin %, brake lock-up: 0x4B0 fronts vs rears. Slow tire leak: the FL/FR/RL/RR ratios (1.0025, 1.0040,
-  0.9966, 0.9969) were the same in both drives, a soft tire would shift one by ~0.3 % or more.
+- Launch wheelspin %, brake lock-up: 0x4B0 fronts vs rears. (Slow tire leak: built in v44.)
 - Brake trend: brake pressure per g of deceleration (0x212 b6-7), per drive.
 - Option to leave 0x4FF (text that looks like VIN / part numbers) out of recordings.
 
 ## Open / possible next items
 - Brake pressure scale unverified (0x212 b6-7 raw/100 assumed bar); 0x20F b0-1 also logged.
+- To confirm in the car (v44): speed against GPS at a steady 60; let ~8 psi out of one tire after learning and see what the
+  "Tires:" notes move by, then set `tpLim` from that.
 - To confirm in the car (v43): a recording with several shifts and no "CAN frames lost" note; free heap in Bluetooth mode
   (serial monitor, 8 s after boot), about 10 KB lower than before.
 - To confirm in the car (v42): ESC / ABS words and corner notes on a real event.

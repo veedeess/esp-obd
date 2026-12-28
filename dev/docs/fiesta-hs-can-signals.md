@@ -7,7 +7,7 @@ HS-CAN 500k on DLC 6/14. Byte numbers start at 0, multi-byte values big-endian. 
 |---|---|---|---|---|
 | 0x201 | 100 Hz | 0-1 | Engine RPM | plain rpm |
 | 0x201 | 100 Hz | 4-5 | Vehicle speed | /100 = km/h (matches PID 0D) |
-| 0x4B0 | 100 Hz | 0-1, 2-3, 4-5, 6-7 | Wheel speeds FL FR RL RR | (raw-10000)/100 = km/h |
+| 0x4B0 | 100 Hz | 0-1, 2-3, 4-5, 6-7 | Wheel speeds FL FR RL RR | (raw-10000)/100 = km/h. Left/right on each axle in steady driving, curves taken out: front -0.16 to -0.24 %, rear -0.03 to -0.09 % on Dec 1-10; front +0.04 to +0.11 %, rear +0.22 to +0.27 % on Dec 22-24 (looks like a wheel change in between). Used by the v44 low tire warning. |
 | 0x424 | 10 Hz | 2 | Engine load | x100/255 (= PID 04) |
 | 0x424 | 10 Hz | 6 | Throttle plate | x100/255 (= PID 11); also = PID 45 relative throttle via x0.391 - 9.1 |
 | 0x424 | 10 Hz | 7 | Intake air temp | -40 = C |

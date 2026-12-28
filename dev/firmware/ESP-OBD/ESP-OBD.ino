@@ -51,7 +51,7 @@
 // Adding a setting: put it at the END, bump CFG_VER, and set its default in loadCfg() for the older version.
 // Don't rely on the default below for that: the struct is saved with its padding bytes, so a new field can land
 // on a byte an older save already filled with 0 (v36/v37: the upshift reminder came up off, its pedal floor 0).
-const uint8_t CFG_VER = 11;
+const uint8_t CFG_VER = 12;
 struct Config {
   uint8_t  ver      = CFG_VER;
   uint16_t rpmLo    = 1000;   // strip left end
@@ -102,8 +102,13 @@ struct Config {
   uint8_t  upHz     = 2;         // blink rate, flashes per second
   // added v37
   uint8_t  upPedalMin = 5;       // cruising also needs pedal above this %, so coasting / engine braking doesn't count
+  // added v44: tires. The car works out speed for 185/60R15, so taller tires make it read low (see spdK)
+  uint8_t  tireSel  = 0;         // tires on the car: 0 = 185/60R15, 1 = 195/60R15
+  int8_t   tireAdj[2] = {0, 20}; // speed correction for each size, 0.1 % steps (195/60R15: 615 mm against 603 = 2.0 %)
+  uint8_t  tpOn     = 1;         // 1 = low tire warning from the wheel speeds (see tireTick)
+  uint8_t  tpLim    = 25;        // ... when a wheel turns this much faster than learned, 0.01 % steps
 };
-static_assert(sizeof(Config) == 136, "Config changed: bump CFG_VER and set the new field's default in loadCfg()");
+static_assert(sizeof(Config) == 140, "Config changed: bump CFG_VER and set the new field's default in loadCfg()");
 
 // --- OBD data ---
 // P_MON (PID 01: check-engine light + code count) is polled but not logged or shown as a gauge
@@ -160,6 +165,12 @@ struct BalFit {              // v39: this car's normal steering, learned in gent
   uint8_t  ver, pad[3];
   float    s11, s12, s22, r1, r2, secs;   // least-squares sums; seconds of curves learned from
 };
+struct TireFit {             // v44: low tire warning, what the wheels do with the pressures set. NVS "tires"
+  uint8_t  ver, st;          // 1; 0 = not learned, 1 = learning, 2 = watching
+  uint8_t  n, warn;          // blocks learned; low tires, bits 0-3 = FL FR RL RR (kept over a restart)
+  float    a, b, c;          // left against right, front (a) and rear (b), and front against rear (c), %; sums while learning
+  float    aLo, aHi, bLo, bHi;   // spread of the blocks while learning
+};
 struct ShiftPt { uint32_t ms; uint16_t rpm, mph10; uint8_t pedal, tps, brk; };   // brk: 0 off, 1 on; pedal 0-200 (/2 %), tps 0-254; 0xFF/0xFFFF = no value
 
 // --- Bluetooth callbacks (their code is in the Bluetooth link section) ---
@@ -188,7 +199,7 @@ enum { DG_IDLE, DG_SEND, DG_WAIT };
 enum { J_NONE, J_OBD, J_SCAN, J_MODS };
 
 // ===================== names / network =====================
-#define FW_VERSION "2026-12-27 v43"
+#define FW_VERSION "2026-12-28 v44"
 #define HOSTNAME  "esp-obd"        // http://esp-obd.local, OTA port name
 #define AP_SSID   "ESP-OBD"
 #define AP_PASS   "your-password"  // WPA2, 8+ characters: set your own (public copy)
@@ -310,6 +321,11 @@ void BleTxCb::onSubscribe(NimBLECharacteristic* c, NimBLEConnInfo& ci, uint16_t 
 // stays quiet and reads the UltraGauge's replies. An explicit maxAge always wins.
 extern uint32_t bcT[P_N];
 const uint32_t FRESH_MS = 2000, FRESH_VOLT_MS = 8000;
+// v44: real speed / speed the car reports. The car counts wheel turns, so taller tires cover more road than it thinks.
+// Used for everything shown or added up: speed, miles, mpg, timers. NOT for the gears (cfg.k is rpm per reported mph: gear
+// detection, strip dots, upshift reminder), nor where the car's own numbers are compared with each other.
+float spdK() { return 1 + cfg.tireAdj[cfg.tireSel ? 1 : 0] * 0.001f; }
+float realMph() { return pv[P_SPD] * spdK(); }
 bool fresh(int i, uint32_t maxAge = 0) {
   if (!maxAge) maxAge = i == P_VOLT && (!bcT[i] || millis() - bcT[i] > 10000) ? FRESH_VOLT_MS : FRESH_MS;
   return pt[i] && (millis() - pt[i] < maxAge);
@@ -344,7 +360,7 @@ int8_t   curGear = -1;      // 0-4, -1 unknown
 // broadcast signals (no polling needed) and other-tool detection
 uint32_t bcT[P_N];          // when each value last came from a broadcast frame
 uint32_t otherToolT = 0, pollDoneT = 0, whlT = 0;
-float    whl[4];             // 0x4B0 wheel speeds, mph: FL FR RL RR (logged only)
+float    whl[4];             // 0x4B0 wheel speeds, mph as the car has them: FL FR RL RR
 // more broadcast signals (v12). Confirmed unless marked probable.
 uint8_t  pcmGear = 0;        // 0x231 b0 high nibble: 1-5 gear, 15 = clutch in or neutral
 uint8_t  lastPcmGear = 0;    // last real gear (1-5) the PCM reported
@@ -430,6 +446,12 @@ bool     tcrWant = false, tcrAuto = false, tcAutoDone = false;
 uint32_t tcrT = 0;
 char     tcMsg[48] = "";
 uint32_t brkP20FT = 0, brkP212T = 0;
+// tires (v44, see tireTick)
+TireFit  tireFit = {1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0};
+bool     tpGood = false;     // driving steadily enough right now to compare the wheels
+float    tpDa = 0, tpDb = 0; // left against right now, minus learned: front, rear, %. + = the left wheel turns faster
+bool     tpHave = false;     // ... enough driving since the start to say
+void     tireSee();
 bool     upRemind = false;   // v36: upshift reminder active (upTick)
 bool     clutchIn = false;   // clutch in (pedal switch, or PCM F if the switch is missing) while moving
 int8_t   prevGear = -1;      // last real gear before the clutch went in (0-4)
@@ -572,6 +594,11 @@ void loadCfg() {
       cfg.upOn = 1;
       if (!cfg.upPedalMin) cfg.upPedalMin = 5;
       cfg.ver = 11;
+    }
+    if (cfg.ver == 11) {                                      // v44: tires. 195/60R15 are on the car as of Dec 28
+      cfg.tireSel = 1; cfg.tireAdj[0] = 0; cfg.tireAdj[1] = 20;
+      cfg.tpOn = 1; cfg.tpLim = 25;
+      cfg.ver = 12;
     }
     if (cfg.ver != CFG_VER) cfg = Config();
   }
@@ -1382,6 +1409,7 @@ void canRx() {
     } else if (id == 0x4B0 && m.data_length_code >= 8) {     // 4 wheel speeds
       for (int k = 0; k < 4; k++) whl[k] = (((m.data[k * 2] << 8) | m.data[k * 2 + 1]) - 10000) * (0.621371f / 100);
       whlT = now;
+      if (tpGood) tireSee();
     } else if (id == 0x424 && m.data_length_code >= 8) {     // load, throttle, intake air, 10 Hz
       bcSet(P_LOAD, m.data[2] * 100 / 255.0f, now);
       bcSet(P_TPS, m.data[6] * 100 / 255.0f, now);
@@ -1875,7 +1903,7 @@ void upTick(uint32_t now) {
   if (on && !upRemind) {                                  // note it in the recording once per reminder
     char ev[80];
     snprintf(ev, sizeof ev, "Upshift reminder: gear %d at %.0f rpm, %.0f mph (gear %d would be %.0f rpm)",
-             curGear + 1, pv[P_RPM], spd, curGear + 2, spd * cfg.k[curGear + 1]);
+             curGear + 1, pv[P_RPM], realMph(), curGear + 2, spd * cfg.k[curGear + 1]);
     recText(0x12, ev, strlen(ev));
   }
   upRemind = on;
@@ -1944,7 +1972,7 @@ void shWriteTick() {                     // a few rows per loop pass
     n += p.rpm != 0xFFFF ? snprintf(line + n, sizeof line - n, "%u,", p.rpm) : snprintf(line + n, sizeof line - n, ",");
     n += p.pedal != 0xFF ? snprintf(line + n, sizeof line - n, "%.1f,", p.pedal / 2.0f) : snprintf(line + n, sizeof line - n, ",");
     n += p.tps != 0xFF ? snprintf(line + n, sizeof line - n, "%.1f,", p.tps / 2.55f) : snprintf(line + n, sizeof line - n, ",");
-    n += p.mph10 != 0xFFFF ? snprintf(line + n, sizeof line - n, "%.1f,", p.mph10 / 10.0f) : snprintf(line + n, sizeof line - n, ",");
+    n += p.mph10 != 0xFFFF ? snprintf(line + n, sizeof line - n, "%.1f,", p.mph10 / 10.0f * spdK()) : snprintf(line + n, sizeof line - n, ",");
     if (p.brk != 0xFF) n += snprintf(line + n, sizeof line - n, "%u", p.brk);
     f.println(line);
   }
@@ -2179,7 +2207,7 @@ void driveTick(uint32_t now) {
     return;
   }
   dLastRunMs = now;
-  float spd = fresh(P_SPD, 1000) ? pv[P_SPD] : 0;
+  float spd = fresh(P_SPD, 1000) ? realMph() : 0;         // v44: corrected for the tires
   dDist += spd * dt / 3600000.0f;
   if (spd >= 1) { dMoveMs += dt; if (curGear >= 0) dGearMs[curGear] += dt; } else dIdleMs += dt;
   dTop = max(dTop, spd);
@@ -2247,7 +2275,7 @@ void handleShift() {                     // last shift, at most ~200 points
         case 1: j += p.rpm == 0xFFFF ? String("null") : String(p.rpm); break;
         case 2: j += p.pedal == 0xFF ? String("null") : String(p.pedal / 2.0f, 1); break;
         case 3: j += p.tps == 0xFF ? String("null") : String(p.tps / 2.55f, 1); break;
-        case 4: j += p.mph10 == 0xFFFF ? String("null") : String(p.mph10 / 10.0f, 1); break;
+        case 4: j += p.mph10 == 0xFFFF ? String("null") : String(p.mph10 / 10.0f * spdK(), 1); break;
         case 5: j += p.brk == 0xFF ? String("null") : String((int)p.brk); break;
       }
     }
@@ -2287,7 +2315,7 @@ void timerTick(uint32_t now) {
   }
   if (tState == T_ARMED && gOk() && lonG > 0.15f) startRun(now);   // the G sensor sees the launch first
   if (pt[P_SPD] == prevT) return;                                   // no new speed sample
-  float v = pv[P_SPD], v0 = prevV;
+  float v = realMph(), v0 = prevV;                                  // v44: corrected for the tires
   uint32_t t = pt[P_SPD], tp = prevT;
   float dt = (v0 >= 0 && t - tp < 500) ? (t - tp) / 1000.0f : 0;
   prevV = v; prevT = t;
@@ -2545,7 +2573,8 @@ const char LOG_COLS[] =
   "pedal_pct,gear_pcm,acc_car_lon,acc_car_lat,imu_lon,imu_lat,brake,clutch,steer_deg,steer_raw,yaw_raw,yaw2_raw,"
   "brkp_20f,brkp_212,map_kpa,tc_on,hand_brake,fuel_raw,fuel_pct,fuel_gal,upshift,"
   "gal_per_h,mpg,drive_mpg,outside_f,balance_pct,torque_raw,"      // v39
-  "esc,abs";                                                       // v42
+  "esc,abs,"                                                       // v42
+  "real_mph";                                                      // v44: mph corrected for the tires (mph, fl_mph... stay as the car has them)
 
 void openLog() {                         // starts a recording (.rec)
   if (logF || !sdMount()) return;
@@ -2595,7 +2624,7 @@ void logTick(uint32_t now) {
   }
   n += snprintf(line + n, sizeof line - n, ",%d,%.3f,%.3f,", curGear + 1, lonG, latG);   // gear 0 = unknown
   if (markPending) { n += snprintf(line + n, sizeof line - n, "%u", markN); markPending = false; }
-  bool wOk = whlT && now - whlT < 1000;                    // wheel speeds (0x4B0), logged only
+  bool wOk = whlT && now - whlT < 1000;                    // wheel speeds (0x4B0)
   for (int k = 0; k < 4; k++) n += wOk ? snprintf(line + n, sizeof line - n, ",%.1f", whl[k]) : snprintf(line + n, sizeof line - n, ",");
   auto ok = [&](uint32_t t) { return t && now - t < 1000; };      // v12 columns, blank when stale
   auto col = [&](bool on, const char* fmt, double v) {
@@ -2629,6 +2658,7 @@ void logTick(uint32_t now) {
   col(balPct != -128, ",%.0f", balPct);      // + understeer, - oversteer, blank = straight
   col(ok(tqT), ",%.0f", tqRaw);              // engine torque, raw (0x200 b4-5 - 10000)
   for (int i = 0; i < 2; i++) { col(ok(tc211T), ",%.0f", slipRow[i] ? 1 : 0); slipRow[i] = false; }   // v42: ESC, ABS at any time since the last row
+  col(fresh(P_SPD), ",%.1f", realMph());     // v44
   recText(0x10, line, n);
 }
 
@@ -2716,7 +2746,7 @@ void slipTick(uint32_t now) {                               // one note in the r
   static bool act[2] = {false, false};
   for (int i = 0; i < 2; i++) {
     if (slipN[i] == seen[i]) continue;
-    if (!act[i]) { act[i] = true; mph[i] = pv[P_SPD]; }
+    if (!act[i]) { act[i] = true; mph[i] = realMph(); }
     if (now - slipT[i] <= 500) continue;
     char ev[48];
     int n = secTxt(ev, sizeof ev, i ? "ABS" : "ESC", (slipN[i] - seen[i]) / 100.0f);
@@ -2749,7 +2779,7 @@ void balTick(uint32_t now) {
     if (cPk < 0.2f && !hitU && !hitO && !help) return;
     uint8_t u = (uint8_t)lroundf(pkU), o = (uint8_t)lroundf(pkO);
     if (help && !hitU && !hitO) { hitU = u > o; hitO = o > u; }
-    crnN++; crnG = cPk; crnMph = (uint8_t)min(255.0f, cMph); crnDir = cYaw >= 0 ? 1 : -1;
+    crnN++; crnG = cPk; crnMph = (uint8_t)min(255.0f, cMph * spdK()); crnDir = cYaw >= 0 ? 1 : -1;
     crnPkU = u; crnPkO = o; crnUs = hitU ? u : 0; crnOs = hitO ? o : 0; crnEsc = esc; crnAbs = ab;
     driveCorner(crnUs, crnOs);
     char ev[144];
@@ -2809,6 +2839,127 @@ void balTick(uint32_t now) {
     }
   }
   if (v > 15 && fabsf(y2) < 0.7f && fabsf(s2) < 6) lp(balOfs, constrain(steerDeg - y2 * k, -5.0f, 5.0f), 20);   // wheel angle straight ahead
+}
+
+// ===================== low tire warning (v44) =====================
+// No pressure sensors: a soft tire sits lower, so its wheel turns a little faster than the others. The box compares left
+// with right on each axle, which cancels what moves both the same way (engine pull, speed, load in the trunk).
+// Which side is faster names the wheel. What it can't see: all four tires, or both on one axle, losing air together.
+// First the pressures have to be right, then "Tires are set" on the page (/tires?learn=1) starts learning what is normal
+// for these wheels: tires never match exactly. From 10 recordings: Dec 1-10 the front pair read -0.16 to -0.24 %, the rear
+// -0.03 to -0.09 %; Dec 22-24 +0.04 to +0.11 % and +0.22 to +0.27 %, which looks like a wheel change in between. Within one
+// set it held to a few hundredths. How much a soft tire adds isn't measured on this car yet: 0.25 % is a starting point.
+// Seconds of steady driving are averaged (100 readings each), 20 of them make a block (the middle one counts, a scattered
+// block is thrown out: slippery or rough road), and the middle of the last 5 blocks decides. So it takes 1-2 min of steady
+// driving over 25 mph to notice.
+const int   TP_SEC = 20, TP_RING = 5;                       // seconds in a block, blocks looked at
+const unsigned TP_LEARN = 15;                               // blocks to learn = 5 min of steady driving
+const float TP_MIN_MPH = 25, TP_SCATTER = 0.20f, TP_SPREAD = 0.20f;
+const float TP_TRK_F = 1.6f, TP_TRK_R = 1.95f;              // curves: outer wheel faster by this x yaw / speed (m), fitted
+const char* TP_NAME[4] = {"front left", "front right", "rear left", "rear right"};
+float    tpSum[4], tpYaw = 0, tpS[3][TP_SEC], tpR[2][TP_RING];
+int      tpN = 0, tpSn = 0, tpRn = 0;                       // readings in this second, seconds in this block, blocks since start
+
+float midOf(const float* x, int n, float* scatter = nullptr) {   // the middle value; scatter = width of the middle two thirds
+  float s[TP_SEC];
+  for (int i = 0; i < n; i++) { int j = i; for (; j > 0 && s[j - 1] > x[i]; j--) s[j] = s[j - 1]; s[j] = x[i]; }
+  if (scatter) *scatter = s[n - 1 - n / 6] - s[n / 6];
+  return n & 1 ? s[n / 2] : (s[n / 2 - 1] + s[n / 2]) / 2;
+}
+void tireSave() { prefs.putBytes("tires", &tireFit, sizeof tireFit); }
+void tireReset(uint8_t st) {                                // 0 = not learned, 1 = start learning
+  tireFit = {1, st, 0, 0, 0, 0, 0, 0, 0, 0, 0};
+  tpN = tpSn = tpRn = 0; tpHave = false; tpDa = tpDb = 0;
+  tireSave();
+}
+void tireLoad() {
+  if (prefs.getBytesLength("tires") == sizeof tireFit) prefs.getBytes("tires", &tireFit, sizeof tireFit);
+  if (tireFit.ver != 1) tireFit = {1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0};
+}
+void tireNote(const char* t) { recText(0x12, t, strlen(t)); Serial.println(t); }
+
+void tireBlock(float a, float b, float c) {                 // 20 good seconds
+  char ev[120];
+  TireFit& f = tireFit;
+  snprintf(ev, sizeof ev, "Tires: front L/R %+.3f%%, rear L/R %+.3f%%, front/rear %+.3f%%", a, b, c);
+  recText(0x12, ev, strlen(ev));
+  if (f.st == 1) {
+    if (!f.n) { f.aLo = f.aHi = a; f.bLo = f.bHi = b; }
+    f.aLo = min(f.aLo, a); f.aHi = max(f.aHi, a); f.bLo = min(f.bLo, b); f.bHi = max(f.bHi, b);
+    if (f.aHi - f.aLo > TP_SPREAD || f.bHi - f.bLo > TP_SPREAD) {   // it moved while learning: that isn't "normal"
+      tireReset(1);
+      tireNote("Tires: readings moved while learning, starting over");
+      return;
+    }
+    f.a += a; f.b += b; f.c += c;
+    if (++f.n >= TP_LEARN) {
+      f.a /= f.n; f.b /= f.n; f.c /= f.n; f.st = 2; tpRn = 0;
+      snprintf(ev, sizeof ev, "Tires learned: front L/R %+.3f%%, rear L/R %+.3f%%, front/rear %+.3f%%", f.a, f.b, f.c);
+      tireNote(ev);
+    }
+    tireSave();
+    return;
+  }
+  if (f.st != 2) return;
+  tpR[0][tpRn % TP_RING] = a; tpR[1][tpRn % TP_RING] = b; tpRn++;
+  if (tpRn >= 1000) tpRn -= 500;                            // still a multiple of the ring, never overflows
+  int n = min(tpRn, TP_RING);
+  if (n < 3) return;
+  tpDa = midOf(tpR[0], n) - f.a; tpDb = midOf(tpR[1], n) - f.b; tpHave = true;
+  float lim = cfg.tpLim * 0.01f;
+  uint8_t w = f.warn;
+  for (int i = 0; i < 2; i++) {
+    float d = i ? tpDb : tpDa;
+    uint8_t side = (d > 0 ? 1 : 2) << (i * 2), both = 3 << (i * 2);
+    if (fabsf(d) >= lim) w = (w & ~both) | side;
+    else if (fabsf(d) < lim * 0.6f || !(w & side)) w &= ~both;   // clears well under the limit, so it can't flicker
+  }
+  if (w == f.warn) return;
+  for (int i = 0; i < 4; i++) if ((w & ~f.warn) >> i & 1) {
+    snprintf(ev, sizeof ev, "Low tire? %s turns %.2f%% faster than learned", TP_NAME[i], fabsf(i < 2 ? tpDa : tpDb));
+    tireNote(ev);
+  }
+  if (!w) tireNote("Tires: back to normal");
+  f.warn = w;
+  tireSave();
+}
+
+void tireSee() {                                            // every wheel speed frame (100 Hz) while driving steadily
+  for (int k = 0; k < 4; k++) tpSum[k] += whl[k];
+  tpYaw += (yaw2Raw - yawZero) * 0.01f;
+  if (++tpN < 100) return;
+  float k = tpYaw / 100 * (float)DEG_TO_RAD / ((tpSum[2] + tpSum[3]) / 200 * 0.44704f) * 100;   // curve, % per m of track
+  tpS[0][tpSn] = 100 * logf(tpSum[0] / tpSum[1]) + TP_TRK_F * k;
+  tpS[1][tpSn] = 100 * logf(tpSum[2] / tpSum[3]) + TP_TRK_R * k;
+  tpS[2][tpSn] = 50 * logf(tpSum[0] * tpSum[1] / (tpSum[2] * tpSum[3]));
+  tpN = 0; tpYaw = 0; for (float& x : tpSum) x = 0;
+  if (++tpSn < TP_SEC) return;
+  tpSn = 0;
+  float sa, sb, a = midOf(tpS[0], TP_SEC, &sa), b = midOf(tpS[1], TP_SEC, &sb), c = midOf(tpS[2], TP_SEC);
+  if (sa <= TP_SCATTER && sb <= TP_SCATTER) tireBlock(a, b, c);
+}
+
+void tireTick(uint32_t now) {                               // 10 Hz: is this steady driving?
+  static uint32_t last = 0;
+  if (now - last < 100) return;
+  last = now;
+  bool ok = cfg.tpOn && !cfg.demo && tireFit.st && whlT && now - whlT < 200 && yaw2T && now - yaw2T < 200;
+  if (ok) {
+    float lo = min(min(whl[0], whl[1]), min(whl[2], whl[3])), v = (whl[2] + whl[3]) / 2 * 0.44704f;
+    ok = lo >= TP_MIN_MPH && !brakeOn() && !hbOn() && gOk() && fabsf(lonG) < 0.12f &&
+         fabsf((yaw2Raw - yawZero) * 0.01f * (float)DEG_TO_RAD * v / 9.81f) < 0.08f;   // curves under 0.08 g
+    for (uint32_t t : slipT) if (t && now - t < 3000) ok = false;                      // ESC / ABS just worked
+  }
+  if (!ok && tpGood) { tpN = 0; tpYaw = 0; for (float& x : tpSum) x = 0; }             // drop the unfinished second
+  tpGood = ok;
+}
+
+void handleTires() {                      // /tires?learn=1 = "pressures are set, learn these tires"; /tires alone = status
+  if (hasA("learn")) { tireReset(1); tireNote("Tires: learning started"); }
+  char b[120];
+  snprintf(b, sizeof b, "{\"st\":%u,\"n\":%u,\"need\":%u,\"warn\":%u,\"front\":%.3f,\"rear\":%.3f}",
+           tireFit.st, tireFit.n, TP_LEARN, tireFit.warn, tpDa, tpDb);
+  reply(200, "application/json", b);
 }
 
 // ===================== fuel tank mpg and range (v32) =====================
@@ -2875,7 +3026,7 @@ void tankTick(uint32_t now) {
   if (dt < 100) return;                                   // 10 Hz
   last = now;
   if (dt > 500) dt = 500;
-  if (fresh(P_RPM, 1000) && pv[P_RPM] >= ENGINE_ON_RPM && fresh(P_SPD, 1000)) tank.miles += pv[P_SPD] * dt / 3600000.0f;
+  if (fresh(P_RPM, 1000) && pv[P_RPM] >= ENGINE_ON_RPM && fresh(P_SPD, 1000)) tank.miles += realMph() * dt / 3600000.0f;
   if (fuelOk() && fuelRaw >= 8 && now - fuelSince >= 2000) {   // 2 s of steady readings first (key-on settling)
     if (!tank.startRaw) tankFill("first reading");
     else if (fuelRaw >= tank.lowRaw + FUEL_FILL_RISE) tankFill("level rose");
@@ -2931,11 +3082,11 @@ void econTick(uint32_t now) {
   if (!run) { gphNow = mpgNow = -1; g1 = g2 = m1 = m2 = 0; return; }
   float used = real ? n * FUEL_CNT_GAL : fuelGph(now) * dt / 3600000.0f;
   float g = used * 3600000.0f / dt, mph = fresh(P_SPD, 1000) ? pv[P_SPD] : 0;
-  econ.est += used; econ.mi += mph * dt / 3600000.0f;
+  econ.est += used; econ.mi += mph * dt / 3600000.0f;     // as the car counts them: only compared with its odometer
   if (dActive) dGal += used;
   float a = dt / (750.0f + dt);                           // smoothed twice, 0.75 s each: the count comes in steps
   g1 += (g - g1) * a; g2 += (g1 - g2) * a;
-  m1 += (mph - m1) * a; m2 += (m1 - m2) * a;              // speed the same way, so both stay in step
+  m1 += (mph * spdK() - m1) * a; m2 += (m1 - m2) * a;              // speed the same way, so both stay in step
   gphNow = g2 * kFuel();
   mpgNow = mph < 3 ? -1 : gphNow < 0.02f ? 99.9f : min(99.9f, m2 / gphNow);
 }
@@ -3199,7 +3350,7 @@ void blePutLive(uint32_t now) {
     b[n++] = x & 255; b[n++] = (x >> 8) & 255;
   };
   static const float SC[P_LOGN] = {1, 10, 1, 1, 10, 1, 1, 100, 10, 10};   // rpm mph ect iat adv tps load volt stft ltft
-  for (int i = 0; i < P_LOGN; i++) i16(pv[i], SC[i], fresh(i));
+  for (int i = 0; i < P_LOGN; i++) i16(i == P_SPD ? realMph() : pv[i], SC[i], fresh(i));   // v44: speed corrected for the tires
   i16(lonG, 1000, gOk());            i16(latG, 1000, gOk());
   i16(t30, 100, t30 >= 0);           i16(t60, 100, t60 >= 0);           i16(best60, 100, best60 >= 0);
   i16(t8, 100, t8 >= 0);             i16(trap8, 1, trap8 >= 0);
@@ -3233,9 +3384,11 @@ void blePutLive(uint32_t now) {
   i16(gal, 100, fo);
   b[n++] = fo ? (uint8_t)(lroundf(gal * 100 / TANK_GAL) | (!cfg.demo && fuelRaw <= FUEL_LOW_RAW ? 0x80 : 0)) : 0xFF;
   // byte 67: bit 0 upshift reminder (v36), bits 1-2 balance (v39: 1 understeer, 2 oversteer), bits 3-4 low volts
-  // (v40: 1 not charging, 2 battery low with the engine off), bits 5-6 ESC / ABS working (v42, on for at least 0.3 s)
+  // (v40: 1 not charging, 2 battery low with the engine off), bits 5-6 ESC / ABS working (v42, on for at least 0.3 s),
+  // bit 7 low tire (v44, which one is in the info JSON)
   b[n++] = (upRemind ? 1 : 0) | (balState << 1) | ((!cfg.demo && bcFresh(P_VOLT) ? voltLow : 0) << 3) |
-           (slipT[0] && now - slipT[0] < 300 ? 0x20 : 0) | (slipT[1] && now - slipT[1] < 300 ? 0x40 : 0);
+           (slipT[0] && now - slipT[0] < 300 ? 0x20 : 0) | (slipT[1] && now - slipT[1] < 300 ? 0x40 : 0) |
+           (cfg.tpOn && tireFit.warn ? 0x80 : 0);
   // v39, bytes 68-76 (packet is 77 bytes): gal/h x100, mpg now x10, mpg this drive x10, outside F x10, balance %
   i16(gphNow, 100, gphNow >= 0);     i16(mpgNow, 10, mpgNow >= 0);
   float dm = cfg.demo ? 31.4f : dMpgNow();
@@ -3262,12 +3415,12 @@ void bleTick(uint32_t now) {
     }
     if (now - tInfo >= 1000) {
       tInfo = now;
-      char j[680];
+      char j[760];
       int n = snprintf(j, sizeof j,
         "{\"log\":\"%s\",\"mode\":\"Bluetooth\",\"ssid\":\"%s\",\"ip\":\"192.168.4.1\",\"host\":\"%s.local\",\"cli\":0,"
         "\"fw\":\"%s\",\"mtu\":%u,\"files\":1,\"bt\":[%lu,%lu,%lu,%lu],\"tank\":[%.1f,%.2f,%.1f,%.1f,%.0f],"
         "\"econ\":[%.2f,%.1f,%d],\"bal\":[%.0f,%u,%d,%.2f,%u,%u,%u,%u,%u,%.2f,%.2f],\"bat\":[%.1f,%.1f],"
-        "\"pids\":[%d,%lu,%lu,%lu,%lu]}",
+        "\"pids\":[%d,%lu,%lu,%lu,%lu],\"tp\":[%u,%u,%u,%u,%d,%.2f,%.2f]}",
         logName[0] ? logName + 1 : "", AP_SSID, HOSTNAME, FW_VERSION, (unsigned)bleMtu,
         (unsigned long)bleBusyN, (unsigned long)bleDropN, (unsigned long)bleBigBytes, (unsigned long)bleBigMs,
         tank.miles, tankUsed(), tankMpg(), tank.lastMpg, tankRange(),    // v32 tank: mi, gal used, mpg, last tank mpg, range
@@ -3276,7 +3429,9 @@ void bleTick(uint32_t now) {
         crnPkU, crnPkO, crnEsc, crnAbs,                                  // v42: its peaks either way, %; seconds of ESC, ABS
         startRest, startMin,                                             // v40: volts before the last start, lowest cranking (-1 = not seen)
         pidSupNext() < 0 ? 1 : pidSupFail ? 2 : 0,                       // v41: 1 = lists read, 2 = no answer; lists 00 20 40 60 (0 = not known)
-        (unsigned long)pidSup.m[0], (unsigned long)pidSup.m[1], (unsigned long)pidSup.m[2], (unsigned long)pidSup.m[3]);
+        (unsigned long)pidSup.m[0], (unsigned long)pidSup.m[1], (unsigned long)pidSup.m[2], (unsigned long)pidSup.m[3],
+        tireFit.st, tireFit.n, TP_LEARN, cfg.tpOn ? tireFit.warn : 0, tpHave ? 1 : 0, tpDa, tpDb);   // v44 tires: 0 not learned / 1 learning / 2 watching,
+                                                                         // blocks learned, needed, low (bits FL FR RL RR), 1 = compared since the start, front %, rear %
       bleQueue(4, (const uint8_t*)j, min(n, (int)sizeof j - 1), true);
     }
   }
@@ -3378,18 +3533,20 @@ void handleFwDone() {
 }
 
 String cfgJson() {
-  char b[720];
+  char b[800];
   snprintf(b, sizeof b,
     "{\"rpmLo\":%u,\"rpmHi\":%u,\"shift\":%u,\"bri\":%u,\"briNight\":%u,\"night\":%u,\"flip\":%u,\"flash\":%u,\"dots\":%u,"
     "\"k\":[%.1f,%.1f,%.1f,%.1f,%.1f],\"fwd\":%u,\"flipZ\":%u,\"logHz\":%u,\"demo\":%u,"
     "\"autoDim\":%u,\"lat\":%.3f,\"lon\":%.3f,\"canTx\":%u,"
     "\"motion\":%u,\"tachW\":%u,\"gearW\":%u,\"colors\":%u,\"tachCol\":\"#%06lx\",\"gearCol\":\"#%06lx\",\"stripOff\":%u,\"tcAuto\":%u,"
-    "\"upOn\":%u,\"upRpm\":%u,\"upSec\":%u,\"upPedal\":%u,\"upMph\":%u,\"upHz\":%u,\"upPedalMin\":%u}",
+    "\"upOn\":%u,\"upRpm\":%u,\"upSec\":%u,\"upPedal\":%u,\"upMph\":%u,\"upHz\":%u,\"upPedalMin\":%u,"
+    "\"tireSel\":%u,\"tireAdj0\":%.1f,\"tireAdj1\":%.1f,\"tpOn\":%u,\"tpLim\":%.2f}",
     cfg.rpmLo, cfg.rpmHi, cfg.shiftRpm, cfg.bri, cfg.briNight, cfg.night, cfg.flip, cfg.flash, cfg.dots,
     cfg.k[0], cfg.k[1], cfg.k[2], cfg.k[3], cfg.k[4], cfg.fwd, cfg.flipZ, cfg.logHz, cfg.demo,
     cfg.autoDim, cfg.lat, cfg.lon, cfg.canTx,
     cfg.motion, cfg.tachW, cfg.gearW, cfg.colors, (unsigned long)cfg.tachCol, (unsigned long)cfg.gearCol, cfg.stripOff, cfg.tcAutoOff,
-    cfg.upOn, cfg.upRpm, cfg.upSec, cfg.upPedal, cfg.upMph, cfg.upHz, cfg.upPedalMin);
+    cfg.upOn, cfg.upRpm, cfg.upSec, cfg.upPedal, cfg.upMph, cfg.upHz, cfg.upPedalMin,
+    cfg.tireSel, cfg.tireAdj[0] / 10.0f, cfg.tireAdj[1] / 10.0f, cfg.tpOn, cfg.tpLim / 100.0f);
   return String(b);
 }
 
@@ -3425,6 +3582,13 @@ void handleSave() {
   cfg.upHz     = argInt("upHz", 1, 5, cfg.upHz);
   cfg.upPedalMin = argInt("upPedalMin", 0, 50, cfg.upPedalMin);
   if (cfg.upPedal < cfg.upPedalMin + 5) cfg.upPedal = cfg.upPedalMin + 5;   // else it could never remind
+  uint8_t wasTire = cfg.tireSel;                 // v44: tires
+  cfg.tireSel  = argInt("tireSel", 0, 1, cfg.tireSel);
+  if (hasA("tireAdj0")) cfg.tireAdj[0] = (int8_t)lroundf(constrain(argA("tireAdj0").toFloat(), -9.0f, 9.0f) * 10);
+  if (hasA("tireAdj1")) cfg.tireAdj[1] = (int8_t)lroundf(constrain(argA("tireAdj1").toFloat(), -9.0f, 9.0f) * 10);
+  cfg.tpOn     = argInt("tpOn", 0, 1, cfg.tpOn);
+  if (hasA("tpLim")) cfg.tpLim = (uint8_t)lroundf(constrain(argA("tpLim").toFloat(), 0.15f, 1.0f) * 100);
+  if (cfg.tireSel != wasTire) tireReset(0);      // other wheels: what it learned doesn't fit any more
   for (int n = 0; n < 2; n++) {                  // colors as "#rrggbb" (or "rrggbb")
     const char* key = n ? "gearCol" : "tachCol";
     if (!hasA(key)) continue;
@@ -3716,6 +3880,7 @@ const Route BLE_ROUTES[] = {
   {"/canids", handleCanIds}, {"/selftest", handleSelfTest}, {"/time", handleTime},
   {"/shift", handleShift}, {"/drives", handleDrives}, {"/files", handleFiles},
   {"/tc", handleTc}, {"/logs", handleLogs}, {"/del", handleDelete}, {"/get", handleGet}, {"/tank", handleTank},
+  {"/tires", handleTires},
 };
 
 String urlDecode(const char* s, size_t n) {
@@ -3827,6 +3992,7 @@ void setup() {
   driveLoad();
   tankLoad();
   balLoad();
+  tireLoad();
 
   // Radio first, before CAN and SD take their memory: Bluetooth normally, the hotspot in Files mode.
   // If Bluetooth can't start (or crashed starting last boot), fall back to Files mode so the box can
@@ -3920,6 +4086,7 @@ void loop() {
   econTick(now);
   balTick(now);
   slipTick(now);
+  tireTick(now);
   upTick(now);
   timerTick(now);
   dimTick(now);

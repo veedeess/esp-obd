@@ -30,7 +30,7 @@ let bad = 0; const ok = (c, m) => { console.log((c ? 'PASS ' : 'FAIL ') + m); if
   const order = await heads('#tab-setup > details.sec');
   ok(order === 'Recording|Files & firmware|Car connection|Gauge look & shift light|Car setup|Check engine & modules|Bench & system', 'Setup order: ' + order);
   const sub = { files: 'Firmware update (WiFi)', car: 'Bus & self-test|Live CAN IDs', look: 'Shift point & range|Tach & gear dots|Brightness|Upshift reminder',
-    carsetup: 'Gears|Motion sensor|Fuel', codes: 'Other modules', bench: 'System info' };
+    carsetup: 'Gears|Tires|Motion sensor|Fuel', codes: 'Other modules', bench: 'System info' };
   for (const [k, v] of Object.entries(sub)) ok(await heads(`details[data-sec=${k}] > details.grp`) === v, `sub-groups of ${k}: ${v}`);
   ok(await p.evaluate(() => !document.querySelector('#tab-setup details[open]')), 'everything starts closed');
   await p.waitForTimeout(700);
@@ -124,7 +124,7 @@ let bad = 0; const ok = (c, m) => { console.log((c ? 'PASS ' : 'FAIL ') + m); if
   await p.evaluate(() => { document.querySelector('details[data-sec=bench]').open = document.querySelector('details[data-grp=sys]').open = true; });
   await p.waitForTimeout(1300);
   ok(/busy 3, dropped 0, last big reply 4\.8 KB in 180 ms/.test(await p.$eval('#sys', e => e.textContent)), 'Bench shows the Bluetooth sending counters');
-  for (const [k, gs] of [['rec', []], ['files', ['fw']], ['car', ['bus', 'ids']], ['look', ['range', 'dots', 'bright', 'up']], ['carsetup', ['gears', 'imu', 'fuel']], ['codes', ['mods']], ['bench', ['sys']]])
+  for (const [k, gs] of [['rec', []], ['files', ['fw']], ['car', ['bus', 'ids']], ['look', ['range', 'dots', 'bright', 'up']], ['carsetup', ['gears', 'tires', 'imu', 'fuel']], ['codes', ['mods']], ['bench', ['sys']]])
     for (const g of ['', ...gs]) {
       await p.evaluate(([k, g]) => { document.querySelectorAll('#tab-setup details').forEach(d => { d.open = d.dataset.sec === k || (!!g && d.dataset.grp === g); }); window.scrollTo(0, 0); }, [k, g]);
       await p.waitForTimeout(1200);

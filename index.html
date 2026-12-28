@@ -340,7 +340,7 @@
         <summary><span class="st">Gears</span><span class="sv" data-sv="gears"></span></summary>
         <div class="bar"><span class="grow">RPM per MPH in each gear</span>
           <button type="button" class="qbtn" data-q="hGears" aria-label="Explain">?</button></div>
-        <p class="help" id="hGears" hidden>To learn a gear, hold a steady speed above 12 mph in it and tap Learn. Re-learn after a wheel or tire swap. Or work all five out from the gear ratios, final drive and tire size.</p>
+        <p class="help" id="hGears" hidden>To learn a gear, hold a steady speed above 12 mph in it and tap Learn. They go by the mph the car itself counts, so they stay the same when you change tires. Or work all five out from the gear ratios, final drive and the tire size the car came with.</p>
         <div id="gearRows"></div>
         <div class="bar"><button type="button" id="ratioBtn" aria-expanded="false" aria-controls="ratioBox">Work out from gear ratios</button></div>
         <div id="ratioBox" hidden>
@@ -352,9 +352,23 @@
             <input id="r5" value="0.76" inputmode="decimal" aria-label="5th ratio">
           </div>
           <label class="row"><span>Final drive</span><input type="text" id="fd" value="4.07" inputmode="decimal"></label>
-          <label class="row"><span>Tire size</span><input type="text" id="tire" value="185/60R15"></label>
+          <label class="row"><span>Original tire size</span><input type="text" id="tire" value="185/60R15"></label>
           <div class="bar"><span class="grow">Replaces all five gears</span><button type="button" id="calcBtn">Fill gears</button></div>
         </div>
+      </details>
+      <details class="grp" data-grp="tires">
+        <summary><span class="st">Tires</span><span class="sv" data-sv="tires"></span></summary>
+        <label class="row"><span>On the car <button type="button" class="qbtn" data-q="hTire" aria-label="Explain">?</button></span>
+          <select data-k="tireSel"><option value="0">185/60R15</option><option value="1">195/60R15</option></select></label>
+        <label class="row" data-if="tireSel=0"><span>Speed correction (%)</span><input type="number" data-k="tireAdj0" min="-9" max="9" step="0.1"></label>
+        <label class="row" data-if="tireSel=1"><span>Speed correction (%)</span><input type="number" data-k="tireAdj1" min="-9" max="9" step="0.1"></label>
+        <p class="help" id="hTire" hidden>The car works out its speed for 185/60R15. 195/60R15 are 2% taller, so the car's own speed, miles and mpg read 2% low on them. The box adds the correction to the speed, miles, mpg and timers it shows. Gears, gear dots and the upshift reminder don't need it. To fine-tune, hold a steady 60 and compare with GPS: if GPS says 61 and the box 60, add 1.7. The dash and other gauges on the OBD port don't change.</p>
+        <label class="row"><span>Low tire warning <button type="button" class="qbtn" data-q="hTp" aria-label="Explain">?</button></span><input type="checkbox" data-k="tpOn"></label>
+        <label class="row" data-if="tpOn=1"><span>Warn at (% faster)</span><input type="number" data-k="tpLim" min="0.15" max="1" step="0.05" inputmode="decimal"></label>
+        <p class="help" id="hTp" hidden>This isn't a pressure reading. A soft tire sits lower, so its wheel turns a little faster. The box compares left with right on each axle and warns when one wheel has sped up since it learned these tires. It needs a minute or two of steady driving over 25 mph, so it finds a slow leak, not a sudden flat. It can't see all four tires, or both on the same axle, losing air together, so still check them with a gauge when it gets cold. A heavy load on one side can set it off. Set the pressures and tap Tires are set (twice) after every tire change, rotation or top-up.</p>
+        <p class="hint" id="tpTxt" data-if="tpOn=1">Connect to see the tires.</p>
+        <div class="bar" data-if="tpOn=1"><span class="grow"></span>
+          <button type="button" id="tpBtn">Tires are set</button></div>
       </details>
       <details class="grp" data-grp="imu">
         <summary><span class="st">Motion sensor</span><span class="sv" data-sv="imu"></span></summary>
@@ -561,8 +575,15 @@ function renderPanel(p, vals, advance) {
     fr(p, tx, 4, tw + 8, 20, '#ffb000');
     drawText(p, 'UPSHIFT', tx + 4, 7, 2, BLACK);
   }
+  // low tire (v44 firmware): same spot, takes turns with TC OFF, 2 s each
+  const tireTag = p === gauges && !slip && !upTag && D.tire && Date.now() - lastMsg < 1500 && (D.tc !== 0 || Date.now() % 4000 < 2000);
+  if (tireTag) {
+    const tw = textWidth('LOW TIRE', 1), tx = 136 - 6 - tw - 8;
+    fr(p, tx, 4, tw + 8, 20, '#ffb000');
+    drawText(p, 'LOW TIRE', tx + 4, 11, 1, BLACK);
+  }
   // traction control off: amber tag with the words, top right of the RPM box (v27 firmware)
-  if (p === gauges && !slip && !upTag && D.tc === 0 && Date.now() - lastMsg < 1500) {
+  if (p === gauges && !slip && !upTag && !tireTag && D.tc === 0 && Date.now() - lastMsg < 1500) {
     const tw = textWidth('TC OFF', 2), tx = 136 - 6 - tw - 8;
     fr(p, tx, 4, tw + 8, 20, '#ffb000');
     drawText(p, 'TC OFF', tx + 4, 7, 2, BLACK);
@@ -968,6 +989,8 @@ function anDraw(c, dt, ts, L, sw) {
   if (L && D.vlow && has(D.volt)) anLamp(c, AN.volt.cx - 28, AN.volt.cy + 22, 56, 16, 'LOW ' + D.volt.toFixed(1), true, '#ffb000', '#000');   // v40: over the dial's window
   if (D.fuel != null || !L) anLamp(c, 286, 34, 66, 22, 'LOW FUEL', L && D.flow, '#ffb000', '#000');
 
+  if (L && D.tire) anLamp(c, 6, 293, 62, 18, 'LOW TIRE', true, '#ffb000', '#000');      // v44: between tach and speedo
+
   // needles last, on top
   anNeedle(c, T, needle('tach', fr(D.rpm, 0, 8000), dt, 26, 0.72), 0.86);
   anNeedle(c, S, needle('spd', fr(D.mph, 0, 140), dt, 15, 0.8), 0.84);
@@ -986,7 +1009,7 @@ const VN = 40;                                         // tach segments, 200 rpm
 const VRED = Math.round(6500 / 200);                   // first redline segment
 const vx = t => 16 + 326 * t, ve = t => 1 - (1 - t) * (1 - t);
 const vyb = t => 170 - 104 * ve(t), vth = t => 20 + 30 * t;
-const VTT = [['CHECK', 16, 12], ['BRAKE', 84, 12], ['SHIFT', 16, 38], ['LISTEN', 84, 38], ['TC OFF', 16, 64], ['LOW FUEL', 84, 64, 1.15], ['UPSHIFT', 16, 90, 1.2], ['LOW VOLT', 89, 331, 1.15],
+const VTT = [['CHECK', 16, 12], ['BRAKE', 84, 12], ['SHIFT', 16, 38], ['LISTEN', 84, 38], ['TC OFF', 16, 64], ['LOW FUEL', 84, 64, 1.15], ['UPSHIFT', 16, 90, 1.2], ['LOW VOLT', 89, 331, 1.15], ['LOW TIRE', 16, 331, 1.15],
   ['ESC', 128, 160, 1.15, 29], ['ABS', 159, 160, 1.15, 29]];   // LOW VOLT sits right above the VOLT readout
 const VBARS = [
   { k: 'ect', lab: 'COOL', lo: 100, hi: 260, warn: 230, fmt: v => num(v) },
@@ -1139,7 +1162,7 @@ function vfDraw(c, dt, ts, L, sw) {
   vfDigit(gp, has(D.gear) && D.gear > 0 ? String(D.gear) : '-', 265, 222, 52, 100, 12);
 
   // warning words
-  const on = { CHECK: L && D.mil, BRAKE: L && D.brake, SHIFT: shift, LISTEN: L && D.lo, 'TC OFF': L && D.tc === 0, 'LOW FUEL': L && D.flow, UPSHIFT: L && D.up && upBlinkOn(), 'LOW VOLT': L && D.vlow, ESC: slipWord().includes('ESC'), ABS: slipWord().includes('ABS') };
+  const on = { CHECK: L && D.mil, BRAKE: L && D.brake, SHIFT: shift, LISTEN: L && D.lo, 'TC OFF': L && D.tc === 0, 'LOW FUEL': L && D.flow, UPSHIFT: L && D.up && upBlinkOn(), 'LOW VOLT': L && D.vlow, 'LOW TIRE': L && D.tire, ESC: slipWord().includes('ESC'), ABS: slipWord().includes('ABS') };
   for (const [s, x, y, k = 1.4, w = 60] of VTT) if (on[s]) {
     const P = s === 'LISTEN' ? C1 : A1;
     vfBox(P, x, y, w, 20); vfText(P, s, x + w / 2 - vfTW(s, k) / 2, y + 9.9 - 3.5 * k, k);
@@ -1383,6 +1406,44 @@ function slipWord() {
   return ['esc', 'abs'].filter(k => Date.now() - slipT[k] < 2500).map(k => k.toUpperCase()).join(' ');
 }
 
+// Tires (v44 firmware): D.tp = 0 not learned / 1 learning / 2 watching, blocks learned, blocks needed, low tires (bits FL FR
+// RL RR), 1 = compared since the box started, front and rear: left against right, % off what it learned (+ = left faster)
+const TIRE_NAME = ['front left', 'front right', 'rear left', 'rear right'], TIRE_AB = ['FL', 'FR', 'RL', 'RR'];
+const tireLow = () => [0, 1, 2, 3].filter(i => (D.tp?.[3] || 0) >> i & 1);
+let tireWas = 0;
+function tireSay(j) {                       // say it once when it starts (the info with the name comes once a second)
+  if (!j.tire) { tireWas = 0; return; }
+  const low = tireLow();
+  if (tireWas || !low.length) return;
+  tireWas = 1;
+  toast(`Low tire? Check the ${low.map(i => TIRE_NAME[i]).join(' and ')}`);
+}
+function fillTires() {
+  const t = D.tp, low = tireLow();
+  if (!t) { $('#tpTxt').textContent = BT.state === 'on' ? 'Nothing from the box yet.' : 'Connect to see the tires.'; return; }
+  const pc = v => Math.abs(v).toFixed(2) + '%';
+  const now = (n, v) => `${n} ${Math.abs(v) < 0.005 ? 'even' : (v > 0 ? 'left ' : 'right ') + pc(v) + ' faster'}`;
+  $('#tpTxt').textContent =
+    t[0] === 0 ? 'Not watching yet. Set the pressures, then tap Tires are set.' :
+    t[0] === 1 ? `Learning these tires: ${Math.round(100 * t[1] / t[2])}%. Needs about ${Math.max(1, Math.ceil((t[2] - t[1]) / 3))} more min of steady driving over 25 mph.` :
+    (low.length ? `LOW TIRE: check the ${low.map(i => TIRE_NAME[i]).join(' and ')}. ` : 'Watching. ') +
+    (t[4] ? `Against what it learned: ${now('front', t[5])}, ${now('rear', t[6])}.` : low.length ? 'From an earlier drive; not compared yet since the start.' : 'Not compared yet since the start.');
+}
+let tpArm = 0;
+$('#tpBtn').addEventListener('click', async () => {
+  const b = $('#tpBtn');
+  if (Date.now() - tpArm > 3000) {               // two taps, like I filled up: it forgets what it learned
+    tpArm = Date.now(); b.textContent = 'Tap again to confirm';
+    setTimeout(() => { if (Date.now() - tpArm >= 3000) b.textContent = 'Tires are set'; }, 3100);
+    return;
+  }
+  tpArm = 0; b.textContent = 'Tires are set';
+  try {
+    const r = await fetch('/tires?learn=1');
+    toast(r.ok ? 'Learning these tires' : await r.text());
+  } catch (e) { toast('Not sent: no connection'); }
+});
+
 let vlowWas = 0;
 function voltSay(j) {                       // v40: say it once when it starts
   if (j.vlow && j.vlow !== vlowWas && j.volt != null)
@@ -1391,7 +1452,7 @@ function voltSay(j) {                       // v40: say it once when it starts
 }
 
 function onData(j) {
-  balSee(j); voltSay(j); slipSee(j);
+  balSee(j); voltSay(j); slipSee(j); tireSay(j);
   tcShow(j);
   fuelShow();
   if (j.lat != null) {
@@ -1418,6 +1479,7 @@ function statusLine() {
   s += `<b>${D.demo ? 'DEMO' : D.st}</b>`;
   if (D.mil) s += `<span class="cel">CEL${D.dtcn ? ' ' + D.dtcn : ''}</span>`;
   if (slipWord()) s += `<span class="cel">${slipWord()}</span>`;
+  if (D.tire) s += `<span class="cel">LOW TIRE${tireLow().map(i => ' ' + TIRE_AB[i]).join('')}</span>`;
   s += `  ${D.fps ?? 0} fr/s`;
   if (D.lo) s += '  listen-only';
   if (D.ot) s += '  other scan tool: polling paused';
@@ -1434,13 +1496,13 @@ function statusLine() {
 // characteristic. Every notification is [kind][flags][payload], flags 0x40 first piece,
 // 0x80 last piece, low 6 bits a running piece number. Kinds: 1 live data, 2 strip pixels,
 // 3 reply "<id> <code> <body>", 4 box info JSON, 5 file data (4-byte offset, then the bytes).
-const PAGE_VER = '2026-12-22 v32';
-const FW_WANT = 42;                      // box firmware this page was made for (Setup says so when the box is older)
+const PAGE_VER = '2026-12-28 v33';
+const FW_WANT = 44;                      // box firmware this page was made for (Setup says so when the box is older)
 const BLE_NAME = 'ESP-OBD';
 const BLE_SVC = '251bd19c-5681-4e39-a7d2-a72479e263ed';
 const BLE_TX  = '9e4e5595-8349-4640-8bad-6d1fff01095c';   // box -> phone
 const BLE_RX  = '27ea4118-58eb-4fab-bd3b-70998e5e898f';   // phone -> box
-const BLE_API = new Set(['/cfg', '/save', '/zero', '/t0', '/log', '/mark', '/dtc', '/mods', '/canids', '/selftest', '/time', '/shift', '/drives', '/files', '/tc', '/logs', '/del', '/get', '/tank']);
+const BLE_API = new Set(['/cfg', '/save', '/zero', '/t0', '/log', '/mark', '/dtc', '/mods', '/canids', '/selftest', '/time', '/shift', '/drives', '/files', '/tc', '/logs', '/del', '/get', '/tank', '/tires']);
 
 // state: idle | connecting | pairing | on
 const BT = { dev: null, tx: null, rx: null, state: 'idle', id: 0, wait: new Map(), bufs: {},
@@ -1565,6 +1627,7 @@ function decodeLive(m) {
   j.vlow = m.length >= 77 ? (dv.getUint8(67) >> 3) & 3 : 0;   // v40: low volts, 1 not charging, 2 battery low (engine off)
   j.esc = m.length >= 77 ? (dv.getUint8(67) >> 5) & 1 : 0;    // v42: traction / stability control stepping in, ABS working
   j.abs = m.length >= 77 ? (dv.getUint8(67) >> 6) & 1 : 0;
+  j.tire = m.length >= 77 ? dv.getUint8(67) >> 7 : 0;         // v44: low tire (which one: D.tp[3])
   if (m.length >= 77) {                         // v39 firmware: fuel use, mpg now / this drive, outside temp, balance
     const v = (at, sc) => { const x = dv.getInt16(at, true); return x === -32768 ? null : x / sc; };
     j.gph = v(68, 100); j.mpg = v(70, 10); j.dmpg = v(72, 10); j.oat = v(74, 10);
@@ -1607,6 +1670,7 @@ function btDeliver(kind, m) {
       if (D.log) D.log = boxLog || D.log;
       if (grpOn('sys')) fillSys();
       if (grpOn('fuel')) fillTank();
+      if (grpOn('tires')) fillTires();
       if ($('#tab-g').classList.contains('on')) cornerShow();
       if (secOn('files')) wifiInfo();
     } catch (e) {}
@@ -1742,6 +1806,7 @@ function setupSecs(justOpened) {
   if (!bus && idTimer) { clearInterval(idTimer); idTimer = null; }
   if (grpOn('sys')) fillSys();
   if (grpOn('fuel')) fillTank();
+  if (grpOn('tires')) fillTires();
   const now = (...n) => !justOpened || n.includes(justOpened);        // asks the box: only when it was just opened
   if (secOn('files')) { wifiInfo(); if (now('files')) filesLoad(); }
   if (secOn('codes') && now('codes')) dtcGo('');
@@ -1774,7 +1839,8 @@ function fillSv() {
   setSv('dots', [C.dots == 1 ? 'all gears' : C.dots == 2 ? 'one up/down' : 'dots off', C.motion ? 'glide' : 'snap'].join(', '));
   setSv('bright', `${C.bri} / ${C.briNight}` + (C.autoDim ? ', sunset' : ''));
   setSv('up', C.upOn == null ? '' : C.upOn ? `${C.upRpm} rpm, ${C.upSec} s` : 'off');
-  setSv('carsetup', C.tcAuto ? 'TC off at start' : '');
+  setSv('carsetup', live && D.tire ? 'LOW TIRE' : C.tcAuto ? 'TC off at start' : '');
+  setSv('tires', C.tireSel == null ? '' : (live && D.tire ? 'LOW TIRE, ' : '') + sel('tireSel'));
   setSv('gears', (C.k || []).map(x => Math.round(x)).join(' '));
 }
 setInterval(fillSv, 500);
@@ -1873,12 +1939,14 @@ $('#gearRows').innerHTML = ORD.map((o, i) => `
 document.querySelectorAll('.kin').forEach(el => el.addEventListener('change', () => post({ [el.id]: el.value })));
 document.querySelectorAll('[data-learn]').forEach(b => b.addEventListener('click', () => learn(b.dataset.learn, b)));
 
+// v44 firmware shows speed corrected for the tires; this is the factor it used
+const spdK = () => 1 + (+(C.tireSel ? C.tireAdj1 : C.tireAdj0) || 0) / 100;
 function learn(g, btn) {
   const s = [], t0 = Date.now();
   btn.textContent = 'Hold';
   btn.disabled = true;
   const iv = setInterval(() => {
-    if (Date.now() - lastMsg < 500 && D.rpm != null && D.mph != null && D.mph > 12) s.push(D.rpm / D.mph);
+    if (Date.now() - lastMsg < 500 && D.rpm != null && D.mph != null && D.mph > 12) s.push(D.rpm / (D.mph / spdK()));   // gears go by the car's own mph
     if (Date.now() - t0 < 2500) return;
     clearInterval(iv); btn.textContent = 'Learn'; btn.disabled = false;
     if (s.length < 15) return toast('Needs a steady speed above 12 mph');

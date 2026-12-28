@@ -410,9 +410,7 @@
     </details>
 
     <details class="sec" data-sec="bench">
-      <summary><span class="st">Bench &amp; system</span><span class="sv" data-sv="bench"></span></summary>
-      <label class="row"><span>Demo data <button type="button" class="qbtn" data-q="hDemo" aria-label="Explain">?</button></span><input type="checkbox" data-k="demo"></label>
-      <p class="help" id="hDemo" hidden>Fakes a drive so you can test the page and strip without the car. The car is ignored while it's on, and it turns off at every restart.</p>
+      <summary><span class="st">Bench &amp; system</span><span class="sv"></span></summary>
       <div class="row"><span>Bluetooth permission <button type="button" class="qbtn" data-q="hForget" aria-label="Explain">?</button></span>
         <button type="button" id="forgetBtn">Forget box</button></div>
       <p class="help" id="hForget" hidden>Forget drops this page's permission to the box, so it stops auto-connecting. Pair again with Connect. To remove the pairing itself, use the phone's Bluetooth settings.</p>
@@ -1250,26 +1248,45 @@ function drawBal(p, b) {
   drawText(p, t, x, b.y + 7, 2, slide && age < 300 ? BLACK : slide || D.balp != null ? WHITE : '#8c8c8c');
 }
 
+// The four wheel speeds (v45 firmware), laid out like the car seen from above, front at the top.
+const WD = { w: 23, h: 40, t: 5, g: 4 };
+function drawWhl(p, b) {
+  const L = Date.now() - lastMsg < 1500, w = L && D.whl, cx = b.x + b.w / 2, y = b.y + 32;
+  drawText(p, 'MPH', b.x + b.w - PAD_R - textWidth('MPH', 2), b.y + 5, 2, WHITE);
+  const box = (x, y, w, h, c) => { fr(p, x, y, w, 1, c); fr(p, x, y + h - 1, w, 1, c); fr(p, x, y, 1, h, c); fr(p, x + w - 1, y, 1, h, c); };
+  box(cx - 15, y + 2, 30, 94, '#8c8c8c');                                                       // body, windshield, rear window
+  fr(p, cx - 11, y + 30, 22, 2, '#8c8c8c'); fr(p, cx - 9, y + 82, 18, 1, '#8c8c8c');
+  for (let i = 0; i < 4; i++) {
+    const right = i & 1, wy = y + (i > 1 ? 58 : 0);
+    fr(p, right ? cx + 17 : cx - 23, wy + 10, 6, 20, WHITE);                                    // tire
+    drawText(p, TIRE_AB[i], right ? b.x + b.w - 28 : b.x + 6, wy + 13, 2, '#b4b4b4');
+    drawValue(p, { key: 'whl' + i, x: right ? cx + 28 : b.x + 34, w: 118, y: wy, h: 40, padB: 0, tmpl: '###.#', d: WD },
+      w ? Math.max(0, w[i]).toFixed(1) : null, true);
+  }
+  if (L && D.whlOld) drawText(p, 'NEEDS FIRMWARE V45', b.x + 5, b.y + b.h - 10, 1, '#b4b4b4');
+}
+
 const GD = { w: 24, h: 44, t: 6, g: 5 };
 const TD = { w: 17, h: 30, t: 4, g: 4 };
 const third = (key, x, y, label, tmpl = '##.##') => ({ key, x, y, w: 120, h: 62, label, tmpl, d: TD, padB: 6 });
 const gpanel = makePanel($('#glcd'), 360, [
   { key: 'ball', x: 0, y: 0, w: 360, h: 330, label: 'G-FORCE', draw: drawBall },
   { key: 'bal', x: 0, y: 330, w: 360, h: 76, label: 'BALANCE', draw: drawBal },
-  { key: 'lon', x: 0,   y: 406, w: 180, h: 74, label: 'ACCEL/BRAKE', unit: 'G', tmpl: '##.##', d: GD, padB: 6 },
-  { key: 'lat', x: 180, y: 406, w: 180, h: 74, label: 'CORNER',      unit: 'G', tmpl: '##.##', d: GD, padB: 6 },
-  third('pa',    0,   480, 'MAX ACC'),
-  third('pb',    120, 480, 'MAX BRK'),
-  third('pl',    240, 480, 'MAX LAT'),
-  third('t30',   0,   542, '0-30'),
-  third('t60',   120, 542, '0-60'),
-  third('b60',   240, 542, 'BEST 0-60'),
-  third('r35',   0,   604, '30-50'),
-  third('r57',   120, 604, '50-70'),
-  third('t8',    240, 604, '1/8 MI'),
-  third('trap8', 0,   666, 'TRAP MPH', '###'),
-  third('b60ft', 120, 666, '60-0 FT',  '###'),
-  third('b60s',  240, 666, '60-0 SEC'),
+  { key: 'whl', x: 0, y: 406, w: 360, h: 142, label: 'WHEEL SPEED', draw: drawWhl },
+  { key: 'lon', x: 0,   y: 548, w: 180, h: 74, label: 'ACCEL/BRAKE', unit: 'G', tmpl: '##.##', d: GD, padB: 6 },
+  { key: 'lat', x: 180, y: 548, w: 180, h: 74, label: 'CORNER',      unit: 'G', tmpl: '##.##', d: GD, padB: 6 },
+  third('pa',    0,   622, 'MAX ACC'),
+  third('pb',    120, 622, 'MAX BRK'),
+  third('pl',    240, 622, 'MAX LAT'),
+  third('t30',   0,   684, '0-30'),
+  third('t60',   120, 684, '0-60'),
+  third('b60',   240, 684, 'BEST 0-60'),
+  third('r35',   0,   746, '30-50'),
+  third('r57',   120, 746, '50-70'),
+  third('t8',    240, 746, '1/8 MI'),
+  third('trap8', 0,   808, 'TRAP MPH', '###'),
+  third('b60ft', 120, 808, '60-0 FT',  '###'),
+  third('b60s',  240, 808, '60-0 SEC'),
 ]);
 
 function gVals() {
@@ -1496,8 +1513,8 @@ function statusLine() {
 // characteristic. Every notification is [kind][flags][payload], flags 0x40 first piece,
 // 0x80 last piece, low 6 bits a running piece number. Kinds: 1 live data, 2 strip pixels,
 // 3 reply "<id> <code> <body>", 4 box info JSON, 5 file data (4-byte offset, then the bytes).
-const PAGE_VER = '2026-12-28 v33';
-const FW_WANT = 44;                      // box firmware this page was made for (Setup says so when the box is older)
+const PAGE_VER = '2026-12-28 v34';
+const FW_WANT = 45;                      // box firmware this page was made for (Setup says so when the box is older)
 const BLE_NAME = 'ESP-OBD';
 const BLE_SVC = '251bd19c-5681-4e39-a7d2-a72479e263ed';
 const BLE_TX  = '9e4e5595-8349-4640-8bad-6d1fff01095c';   // box -> phone
@@ -1635,6 +1652,12 @@ function decodeLive(m) {
     j.balp = b === -128 ? null : b;             // % less (+, understeer) / more (-, oversteer) turn than asked for
     j.balSt = (dv.getUint8(67) >> 1) & 3;       // 1 understeer, 2 oversteer
   } else { j.gph = j.mpg = j.dmpg = j.oat = j.balp = null; j.balSt = 0; }
+  j.whl = null;                                 // v45 firmware: wheel speeds FL FR RL RR, corrected for the tires like mph
+  if (m.length >= 85) {
+    const w = [77, 79, 81, 83].map(at => dv.getInt16(at, true));
+    j.whlOld = 0;
+    if (!w.includes(-32768)) j.whl = w.map(x => x / 100);
+  } else j.whlOld = 1;
   return j;
 }
 
@@ -1829,7 +1852,6 @@ function fillSv() {
   setSv('fuel', !live || D.fuel == null ? '' : D.fgal != null ? D.fgal.toFixed(1) + ' gal' : D.fuel + '%');
   const bv = boxVer(), pv = 'page ' + PAGE_VER.split(' ')[1];
   setSv('fw', bv ? 'box v' + bv : '');
-  setSv('bench', D.demo && live ? 'Demo on' : '');
   setSv('sys', (bv ? `box v${bv}, ` : '') + pv);
   const old = bv > 0 && bv < FW_WANT;
   $('#fwNote').hidden = !old;

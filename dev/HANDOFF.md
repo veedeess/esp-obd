@@ -1,14 +1,14 @@
 # ESP-OBD — developer handoff (read this first in a new chat)
 
 Everything a new chat needs to keep building ESP-OBD exactly like the previous one. Kept current
-with every revision. Last updated: 2026-12-28, firmware v44, page v33.
+with every revision. Last updated: 2026-12-28, firmware v45, page v34.
 
 ## Current versions
 | Piece | Version | Where |
 |---|---|---|
-| Firmware | v44, `FW_VERSION "2026-12-28 v44"`, `CFG_VER 12` | project doc `ESP-OBD_v44.ino` |
+| Firmware | v45, `FW_VERSION "2026-12-28 v45"`, `CFG_VER 12` | project doc `ESP-OBD_v45.ino` |
 | WiFi files page | webpage.h v12 | project doc `webpage.h` |
-| Phone gauge page | v33, `PAGE_VER '2026-12-28 v33'`, sw.js `CACHE 'esp-obd-v19'` | GitHub `veedeess/esp-obd` (GitHub Pages) |
+| Phone gauge page | v34, `PAGE_VER '2026-12-28 v34'`, sw.js `CACHE 'esp-obd-v20'` | GitHub `veedeess/esp-obd` (GitHub Pages) |
 | Dev kit | this doc + the repo's `dev/devkit/` | repo only since Dec 4 (the project's old `devkit/*` copies are no longer updated) |
 | Preview artifact | page + fake box | the user's published artifact titled "ESP-OBD" (find it with list_artifacts; republish to it, only when the user asks) |
 
@@ -97,7 +97,7 @@ I2C GPIO6/7 (mounted on a sloped panel, auto-leveled); SD SPI CS3 MOSI20 SCK8 MI
 status LED GPIO2 active-LOW. 12 V from DLC pin 16 via buck feeds board + strip (strip is always powered:
 parasitic draw is a known limit; the user's answer is the future C5 board). UltraGauge shares the bus on a splitter.
 
-## Firmware architecture (v44)
+## Firmware architecture (v45)
 - **Two boot modes** (BLE + WiFi don't fit in the C3's RAM together): Bluetooth mode (normal, ~80 KB free) and
   Files mode (hotspot ESP-OBD + web server + ArduinoOTA, BLE off, ~77 KB free). Switch via BLE route `/files`
   (RTC_NOINIT `bootMark`, software restart, phone clock kept). Back to BT when the phone leaves the WiFi (20 s),
@@ -222,7 +222,7 @@ Requests written to BLE_RX: `"<id> <path>?<query>"`. Routes (also served over Wi
 `/canids?sum=1` (v38) leaves the ID list out (0.2 KB instead of ~2.6 KB): only the bus health.
 WiFi-only: `/ /status /bt /fw /dl`.
 
-Live packet (little-endian, int16 0x8000 = no value), 77 bytes:
+Live packet (little-endian, int16 0x8000 = no value), 85 bytes (77 before v45):
 - bytes 0-51, 26 int16 (value x scale): rpm 1, mph 10, ect 1, iat 1, adv 10, tps 1, load 1, volt 100, stft 10,
   ltft 10, lon_g 1000, lat_g 1000, t30 100, t60 100, best60 100, t8 100, trap8 1, r35 100, r57 100, b60ft 1,
   b60s 100, sun 10, dim 100, log_s 1, fps 1, bus_err 1
@@ -236,6 +236,7 @@ Live packet (little-endian, int16 0x8000 = no value), 77 bytes:
 - 67 bit 0 upshift reminder (v36), bits 1-2 balance state (v39: 1 understeer, 2 oversteer), bits 3-4
   low volts (v40: 1 not charging, 2 battery low), bits 5-6 ESC / ABS (v42, held at least 0.3 s), bit 7 low tire (v44)
 - v39: 68-69 gal/h x100, 70-71 mpg now x10, 72-73 mpg this drive x10, 74-75 outside F x10, 76 balance % (int8, -128 = none)
+- v45: 77-84 wheel speeds FL FR RL RR, int16 mph x100, times `spdK()` like mph (the recording's fl_mph... stay as the car has them)
 Info JSON (kind 4) also has `tank:[miles, gal used, mpg (0 = not yet), last tank mpg, range mi (-1 = unknown)]` (v32),
 `econ:[mpg correction, gallons it's matched against, 1 = real fuel count (v41)]` and `bal:[seconds learned, corner count, 1 left / -1 right, g, mph
 going in, understeer %, oversteer % (0 = not counted), peak understeer %, peak oversteer %, ESC s, ABS s]` (v39, last four v42), `bat:[volts before the last start, lowest cranking]` (v40, -1 = not seen),
@@ -293,6 +294,9 @@ into small negative times. v38 leaves them out. Volts have two decimals since v3
 - Tires (v33): Setup > Car setup > Tires (`fillTires()`, two-tap `#tpBtn`). LOW TIRE + wheel (FL FR RL RR) in the status line on every tab,
   one toast with the name, 8-bit tag in the RPM box (takes turns with TC OFF), Analog lamp between tach and speedo, Retro VFD telltale
   left of LOW VOLT. Test: `devkit/tires.js`; hook `FAKEBOX.tp`.
+- Wheel speeds (v34): WHEEL SPEED box on the G-meter tab under BALANCE (`drawWhl`, `D.whl`), dashes and NEEDS FIRMWARE V45 with an
+  older box. Test: `devkit/wheels.js`; hooks `FAKEBOX.whl/.fwOld`.
+- Demo data checkbox removed from Setup (v34, user's request). The firmware still has `cfg.demo` (`/save?demo=1`), off at every start.
 - Strip button in the header shows only while connected (no room next to Connect).
 - Layout (v21, user's design): status line on its own full-width row under the header buttons (never clipped).
   Tabs: Gauges | G-meter | Drives | Setup. Setup groups, in the user's order: Recording, Files & firmware,

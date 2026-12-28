@@ -37,8 +37,8 @@ Using it
 --------
 Gauges    Live gauges in three looks (8-bit, Analog, Retro VFD). Swipe sideways to switch. The traction
           control on/off button and the fuel line live here too.
-G-meter   Cornering and braking forces with peaks, understeer / oversteer balance, 0-60 and roll-on times,
-          60-0 stops, your last corner and last shift.
+G-meter   Cornering and braking forces with peaks, understeer / oversteer balance, live speed of each wheel,
+          0-60 and roll-on times, 60-0 stops, your last corner and last shift.
 Drives    Your last drives, with mpg, outside temperature and cornering. Releasing the hand brake starts a
           drive, pulling it ends one.
 Setup     Recording, Files & firmware, Car connection, Gauge look & shift light, Car setup (gears, tires,

@@ -1,6 +1,6 @@
 /* ===== PREVIEW ONLY: a fake ESP-OBD so the page runs with no box attached =====
    Keep it in step with the firmware: FW below, /cfg keys, live packet, strip drawing, /canids. */
-const FW = '2026-12-28 v44';
+const FW = '2026-12-28 v45';
 const CFG = { rpmLo: 1000, rpmHi: 6500, shift: 6200, bri: 40, briNight: 6, night: 0, flip: 0, flash: 1, dots: 1,
   k: [240, 122, 76, 56, 45], fwd: 1, flipZ: 0, logHz: 10, demo: 1, autoDim: 1, lat: 42.73, lon: -84.55, canTx: 0,
   motion: 0, tachW: 1, gearW: 1, colors: 0, tachCol: '#ffffff', gearCol: '#ff0000', stripOff: 0, tcAuto: 0,
@@ -382,7 +382,7 @@ const fakeApi = async (url, opt = {}) => {
     }
   }
   function live(L) {
-    const b = new DataView(new ArrayBuffer(77)); let o = 0;
+    const b = new DataView(new ArrayBuffer(FB.fwOld ? 77 : 85)); let o = 0;
     const i16 = (v, sc) => { b.setInt16(o, v == null ? -32768 : Math.max(-32767, Math.min(32767, Math.round(v * sc))), true); o += 2; };
     [['rpm', 1], ['mph', 10], ['ect', 1], ['iat', 1], ['adv', 10], ['tps', 1], ['load', 1], ['volt', 100], ['stft', 10], ['ltft', 10],
      ['lon', 1000], ['lat', 1000], ['t30', 100], ['t60', 100], ['b60', 100], ['t8', 100], ['trap8', 1], ['r35', 100], ['r57', 100],
@@ -403,6 +403,8 @@ const fakeApi = async (url, opt = {}) => {
     b.setUint8(o++, (FB.up ? 1 : 0) | ((bl == null ? 0 : bl >= 15 ? 1 : bl <= -15 ? 2 : 0) << 1) | ((FB.vlow || 0) << 3) | (FB.esc ? 0x20 : 0) | (FB.abs ? 0x40 : 0) | (CFG.tpOn && FB.tp[3] ? 0x80 : 0));   // v42: .esc / .abs
     i16(L.gph, 100); i16(L.mpg, 10); i16(FB.dmpg !== undefined ? FB.dmpg : 31.4, 10); i16(L.oat, 10);   // v39
     b.setInt8(o++, bl == null ? -128 : bl);
+    if (!FB.fwOld) for (let k = 0; k < 4; k++)       // v45: wheel speeds x100; FAKEBOX.whl = [4 mph] or null, .fwOld = packet before v45
+      i16(FB.whl !== undefined ? FB.whl && FB.whl[k] : L.mph * (1 + (k & 1 ? -0.02 : 0.02) * Math.sin(performance.now() / 1500)), 100);
     return new Uint8Array(b.buffer);
   }
   // fake shift log: when the simulated gear goes up, make a shift shaped like the captured 1-2

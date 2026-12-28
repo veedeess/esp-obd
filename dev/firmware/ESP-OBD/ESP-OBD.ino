@@ -199,7 +199,7 @@ enum { DG_IDLE, DG_SEND, DG_WAIT };
 enum { J_NONE, J_OBD, J_SCAN, J_MODS };
 
 // ===================== names / network =====================
-#define FW_VERSION "2026-12-28 v44"
+#define FW_VERSION "2026-12-28 v45"
 #define HOSTNAME  "esp-obd"        // http://esp-obd.local, OTA port name
 #define AP_SSID   "ESP-OBD"
 #define AP_PASS   "your-password"  // WPA2, 8+ characters: set your own (public copy)
@@ -3234,6 +3234,8 @@ void demoTick(uint32_t now) {
   float mphQ = roundf(mph / 0.621371f) * 0.621371f;    // OBD speed is whole km/h
   demoSet(P_RPM, rpm, now);
   demoSet(P_SPD, mphQ, now);
+  for (int k = 0; k < 4; k++) whl[k] = mph * (1 + (k & 1 ? -0.02f : 0.02f) * sinf(now / 1500.0f));   // v45: gentle S-curves
+  whlT = now;
   demoSet(P_ECT, 196, now);
   demoSet(P_IAT, 74, now);
   demoSet(P_TPS, phase == 1 ? 82 : phase == 2 ? 18 : 0, now);
@@ -3389,11 +3391,14 @@ void blePutLive(uint32_t now) {
   b[n++] = (upRemind ? 1 : 0) | (balState << 1) | ((!cfg.demo && bcFresh(P_VOLT) ? voltLow : 0) << 3) |
            (slipT[0] && now - slipT[0] < 300 ? 0x20 : 0) | (slipT[1] && now - slipT[1] < 300 ? 0x40 : 0) |
            (cfg.tpOn && tireFit.warn ? 0x80 : 0);
-  // v39, bytes 68-76 (packet is 77 bytes): gal/h x100, mpg now x10, mpg this drive x10, outside F x10, balance %
+  // v39, bytes 68-76: gal/h x100, mpg now x10, mpg this drive x10, outside F x10, balance %
   i16(gphNow, 100, gphNow >= 0);     i16(mpgNow, 10, mpgNow >= 0);
   float dm = cfg.demo ? 31.4f : dMpgNow();
   i16(dm, 10, dm >= 0);              i16(cfg.demo ? 41 : oatF(), 10, oatOk() || cfg.demo);
   b[n++] = (uint8_t)balPct;          // int8, -128 = not cornering
+  // v45, bytes 77-84 (packet is 85 bytes): wheel speeds FL FR RL RR, mph x100, corrected for the tires like the speed above
+  bool wOk = whlT && now - whlT < 1000;
+  for (int k = 0; k < 4; k++) i16(whl[k] * spdK(), 100, wOk);
   bleQueue(1, b, n, true);
 }
 
